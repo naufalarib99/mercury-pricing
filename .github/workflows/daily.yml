@@ -38,6 +38,9 @@ jobs:
       - name: Run pricing engine (fails closed on bad data)
         run: python -m engine.run
 
+      - name: Stamp build id (cache-busting)
+        run: sed -i "s/__BUILD__/${GITHUB_SHA::7}/g" site/index.html
+
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

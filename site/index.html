@@ -1,232 +1,239 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Mercury · Pricing desk</title>
   <meta name="description" content="Mercury: a rule-based grocery pricing engine with fail-safe data checks and an explainable price review desk. Synthetic data.">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231f4e5f'/%3E%3Cpath d='M4 11V5l4 4 4-4v6' stroke='%23fffdf9' stroke-width='1.6' fill='none'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23123a46'/%3E%3Cpath d='M4 11V5l4 4 4-4v6' stroke='%23ffffff' stroke-width='1.6' fill='none'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css?v=__BUILD__">
 </head>
 <body>
-  <header class="masthead">
-    <div class="wrap mast-row">
-      <div class="brand"><span class="wordmark">Mercury</span><span class="tagline">Pricing desk</span></div>
-      <p class="meta" id="meta">Loading snapshot…</p>
+  <header class="top">
+    <div class="ident">
+      <div class="name"><span class="mark" aria-hidden="true">M</span>Mercury <span class="tagline">Pricing desk</span></div>
+      <div class="fresh" id="fresh">Loading…</div>
     </div>
-    <nav class="wrap tabs" id="tabs" aria-label="Sections">
+    <nav class="caps" id="tabs" aria-label="Sections">
       <button data-tab="overview" aria-current="page">Overview</button>
-      <button data-tab="alerts">Alerts <span class="count" id="alertCount"></span></button>
+      <button data-tab="alerts">Alerts <span class="badge" id="alertCount"></span></button>
       <button data-tab="prices">Proposed prices</button>
       <button data-tab="competitors">Competitors</button>
       <button data-tab="margin">Margin</button>
       <button data-tab="results">Price tests</button>
       <button data-tab="customers">Customers</button>
-      <button data-tab="desk">Review desk <span class="count" id="queueCount"></span></button>
+      <button data-tab="desk">Review desk <span class="badge" id="queueCount"></span></button>
     </nav>
+    <div class="global">
+      <button class="hbtn" id="compactBtn" type="button" aria-pressed="false" title="Compact view for screenshots">Compact</button>
+      <button class="hbtn" id="themeBtn" type="button" aria-pressed="false" title="Dark theme">Dark</button>
+    </div>
   </header>
 
-  <main class="wrap">
+  <main>
     <!-- OVERVIEW -->
     <section id="overview" class="tab on">
-      <p class="lead" id="lead"></p>
-      <dl class="strip" id="strip"></dl>
-
-      <div class="cols-2-1">
-        <figure class="panel">
-          <figcaption><h2>Gross-profit impact by category <span class="code">OV-1</span></h2><p>Proposed minus current price, times units sold in the last 30 days. Volume held constant.</p></figcaption>
-          <div class="chart-box tall"><canvas id="chImpact"></canvas></div>
-        </figure>
-        <figure class="panel">
-          <figcaption><h2>Size of the changes <span class="code">OV-2</span></h2><p>SKUs by proposed price change.</p></figcaption>
-          <div class="chart-box tall"><canvas id="chHist"></canvas></div>
-        </figure>
+      <div class="card tabhead"><span class="code">OV</span><h1>Overview</h1><span class="subt" id="ovSub"></span></div>
+      <p class="tabnote" id="lead"></p>
+      <div class="kpis" id="ovKpis"></div>
+      <div class="grid">
+        <article class="card c8 chart">
+          <header class="ch"><span class="code">OV-1</span><h2>Gross-profit impact by category</h2><span class="subt">proposed − current price × units, last 30 days</span></header>
+          <div class="cb"><div class="chart-box h340"><canvas id="chImpact"></canvas></div></div>
+          <footer class="rules"><b>Rules</b> Volume held constant: this is the arithmetic effect of the price change, not a forecast.</footer>
+        </article>
+        <article class="card c4 chart">
+          <header class="ch"><span class="code">OV-2</span><h2>Size of the changes</h2><span class="subt">SKUs by proposed change</span></header>
+          <div class="cb"><div class="chart-box h340"><canvas id="chHist"></canvas></div></div>
+        </article>
+        <article class="card c8">
+          <header class="ch"><span class="code">OV-3</span><h2>Why each price was set</h2><span class="subt">one reason per SKU, first rule that applies wins</span></header>
+          <div class="cb"><div class="stack" id="reasonBar"></div><div id="reasonTable"></div></div>
+        </article>
+        <article class="card c4">
+          <header class="ch"><span class="code">OV-4</span><h2>Data checks</h2><span class="subt">run before pricing</span></header>
+          <div class="cb"><ul class="checks" id="checks"></ul></div>
+          <footer class="rules"><b>Rules</b> A failed blocking check stops the run; yesterday's prices stay live.</footer>
+        </article>
+        <article class="card c12">
+          <header class="ch"><span class="code">OV-5</span><h2>By category</h2><span class="subt" id="catSub"></span><span class="sp"></span><button class="btn" data-csv="categories" type="button">⤓ CSV</button></header>
+          <div class="tscroll"><div id="catTable"></div></div>
+          <footer class="rules"><b>Definitions</b> Index = proposed ÷ reference competitor price. Margin = (price − cost) ÷ price. Avg index and Avg margin are simple SKU averages.</footer>
+        </article>
       </div>
-
-      <div class="cols-2-1">
-        <section class="panel">
-          <h2>Why each price was set <span class="code">OV-3</span></h2>
-          <p class="sub">One reason per SKU. First rule that applies wins, left to right.</p>
-          <div class="stack" id="reasonBar"></div>
-          <ul class="legend" id="reasonLegend"></ul>
-        </section>
-        <section class="panel">
-          <h2>Data checks before pricing <span class="code">OV-4</span></h2>
-          <p class="sub">Blocking checks stop the run and keep yesterday's prices.</p>
-          <ul class="checks" id="checks"></ul>
-        </section>
-      </div>
-
-      <section class="panel flush">
-        <h2 class="pad">By category <span class="code">OV-5</span></h2>
-        <div class="scroll" id="catTable"></div>
-      </section>
     </section>
 
     <!-- ALERTS -->
     <section id="alerts" class="tab">
-      <p class="lead" id="alertLead"></p>
-      <div class="toolbar">
-        <label class="field"><span>Type</span><select id="aType"><option value="">All types</option></select></label>
-        <label class="field"><span>Severity</span><select id="aSev"><option value="">All</option><option value="high">High</option><option value="medium">Medium</option></select></label>
-        <span class="grow"></span>
-        <button class="ghost" id="alertsCsv" type="button">Export CSV</button>
+      <div class="card tabhead"><span class="code">AL</span><h1>Alerts</h1><span class="subt" id="alSub"></span>
+        <span class="sp"></span><div class="seg" data-for="aSev" role="group" aria-label="Severity"><button data-val="" class="on">All</button><button data-val="high">High</button><button data-val="medium">Medium</button></div></div>
+      <p class="tabnote" id="alertLead"></p>
+      <div class="kpis" id="alKpis"></div>
+      <div class="grid">
+        <article class="card c12">
+          <header class="ch"><span class="code">AL-1</span><h2>What to check today</h2><span class="subt">click a row for the SKU</span><span class="sp"></span>
+            <label class="fl inline"><span>Type</span><select id="aType"><option value="">All types</option></select></label>
+            <button class="btn" data-csv="alerts" type="button">⤓ CSV</button></header>
+          <div class="tscroll tall"><div id="alertTable"></div></div>
+          <footer class="rules"><b>Rules</b> Sold below cost on any of the last 7 days · margin in the last 7 days at least 5 pp under the 4 weeks before (SKUs with Rp1M+ weekly revenue) · a top-20% seller with no stock or ≤ 2 days of cover · a top-20% seller with no fresh competitor price.</footer>
+        </article>
       </div>
-      <section class="panel flush">
-        <h2 class="pad">What to check today <span class="code">AL-1</span></h2>
-        <p class="sub pad-x">Rules run on every snapshot. Click a row for the SKU detail.</p>
-        <div class="scroll" id="alertTable"></div>
-      </section>
-      <p class="note">Rules: sold below cost on any of the last 7 days · margin in the last 7 days at least 5 points under the 4 weeks before (SKUs with Rp1M+ weekly revenue) · a top-20% seller with no stock or 2 days of cover or less · a top-20% seller with no fresh competitor price.</p>
     </section>
 
     <!-- PRICES -->
     <section id="prices" class="tab">
-      <div class="toolbar">
-        <label class="field grow"><span>Search</span><input id="fSearch" type="search" placeholder="SKU id or product name"></label>
-        <label class="field"><span>Category</span><select id="fCat"><option value="">All</option></select></label>
-        <label class="field"><span>Reason</span><select id="fReason"><option value="">All</option></select></label>
-        <label class="field"><span>Direction</span><select id="fDir"><option value="">Up and down</option><option value="up">Price up</option><option value="down">Price down</option><option value="same">No change</option></select></label>
-        <button class="ghost" id="fClear" type="button">Clear</button>
-        <button class="ghost" id="pricesCsv" type="button">Export CSV</button>
+      <div class="card tabhead"><span class="code">PP</span><h1>Proposed prices</h1><span class="subt" id="ppSub"></span>
+        <span class="sp"></span><div class="seg" data-for="fDir" role="group" aria-label="Direction"><button data-val="" class="on">All</button><button data-val="up">Up</button><button data-val="down">Down</button><button data-val="same">No change</button></div></div>
+      <div class="kpis" id="ppKpis"></div>
+      <div class="grid">
+        <article class="card c12">
+          <header class="ch"><span class="code">PP-1</span><h2>All SKUs</h2><span class="subt" id="fCount"></span><span class="sp"></span><button class="btn" data-csv="prices" type="button">⤓ CSV</button></header>
+          <div class="filters">
+            <label class="fl grow"><span>Search</span><input id="fSearch" type="search" placeholder="SKU id or product name, e.g. SKU00042 or rice"></label>
+            <label class="fl"><span>Category</span><select id="fCat"><option value="">All</option></select></label>
+            <label class="fl"><span>Reason</span><select id="fReason"><option value="">All</option></select></label>
+            <button class="btn" id="fClear" type="button">Clear</button>
+          </div>
+          <div class="tscroll tall"><div id="priceTable"></div></div>
+          <div class="pager"><button class="btn" id="prev" type="button" aria-label="Previous page">◀</button><span id="page"></span><button class="btn" id="next" type="button" aria-label="Next page">▶</button></div>
+          <footer class="rules"><b>Rules</b> Reason order: Override → Campaign → No competitor data → Margin floor → Clearance → Index match. Headers sort; a row opens the SKU.</footer>
+        </article>
       </div>
-      <p class="sub" id="fCount"></p>
-      <section class="panel flush"><div class="scroll" id="priceTable"></div></section>
-      <div class="pager"><button class="ghost" id="prev" type="button">← Previous</button><span id="page"></span><button class="ghost" id="next" type="button">Next →</button></div>
-      <p class="note">Click a row to see how its price was built. Column headers sort.</p>
     </section>
 
     <!-- COMPETITORS -->
     <section id="competitors" class="tab">
-      <p class="lead" id="compLead"></p>
-      <section class="panel flush">
-        <h2 class="pad">Head to head <span class="code">CP-1</span></h2>
-        <p class="sub pad-x">Our proposed price against each competitor's fresh price, on the SKUs both of us sell.</p>
-        <div class="scroll" id="h2hTable"></div>
-      </section>
-      <section class="panel flush">
-        <h2 class="pad">Price index by category and competitor <span class="code">CP-2</span></h2>
-        <p class="sub pad-x">Our proposed price ÷ their price. Below 1.00 we are cheaper.</p>
-        <div class="scroll" id="matrix"></div>
-      </section>
-      <section class="panel flush">
-        <h2 class="pad">Where we sit highest above the reference <span class="code">CP-3</span></h2>
-        <div class="scroll" id="topIndex"></div>
-      </section>
+      <div class="card tabhead"><span class="code">CP</span><h1>Competitors</h1><span class="subt" id="cpSub"></span></div>
+      <p class="tabnote" id="compLead"></p>
+      <div class="kpis" id="cpKpis"></div>
+      <div class="grid">
+        <article class="card c12">
+          <header class="ch"><span class="code">CP-1</span><h2>Head to head</h2><span class="subt">our proposed price vs each competitor's fresh price, SKUs both sell</span><span class="sp"></span><button class="btn" data-csv="h2h" type="button">⤓ CSV</button></header>
+          <div class="tscroll"><div id="h2hTable"></div></div>
+        </article>
+        <article class="card c12">
+          <header class="ch"><span class="code">CP-2</span><h2>Price index by category and competitor</h2><span class="subt">below 1.00 we are cheaper</span><span class="sp"></span><button class="btn" data-csv="matrix" type="button">⤓ CSV</button></header>
+          <div class="tscroll"><div id="matrix"></div></div>
+          <footer class="rules"><b>Definitions</b> Index = our proposed price ÷ their price, averaged over the SKUs both sell. Cell colour: green cheaper, red pricier, full colour at ±8%.</footer>
+        </article>
+        <article class="card c12">
+          <header class="ch"><span class="code">CP-3</span><h2>Where we sit highest above the reference</h2><span class="subt">top 25 by index</span></header>
+          <div class="tscroll"><div id="topIndex"></div></div>
+        </article>
+      </div>
     </section>
 
     <!-- MARGIN -->
     <section id="margin" class="tab">
-      <figure class="panel">
-        <figcaption><h2>Revenue and gross margin, last 90 days <span class="code">MG-1</span></h2><p>Bars: daily revenue. Line: gross margin. Weekends and paydays lift volume.</p></figcaption>
-        <div class="chart-box wide"><canvas id="chMargin"></canvas></div>
-      </figure>
-      <section class="panel flush">
-        <div class="pad head"><h2>Margin pivot <span class="code">MG-2</span></h2></div>
-        <div class="toolbar pad-x">
-          <label class="field"><span>View by</span><select id="pvMetric"><option value="gp">Gross profit</option><option value="rev">Revenue</option><option value="mgn">Margin %</option><option value="units">Units</option></select></label>
-          <label class="field"><span>Second metric</span><select id="pvSecond"><option value="mgn">Margin %</option><option value="">None</option><option value="rev">Revenue</option><option value="gp">Gross profit</option><option value="units">Units</option></select></label>
-          <label class="field"><span>Compare</span><select id="pvCompare"><option value="">No comparison</option><option value="prev">vs previous week</option></select></label>
-          <span class="grow"></span>
-          <button class="ghost" id="pvCollapse" type="button">Collapse all</button>
-        </div>
-        <p class="sub pad-x">Category → product type → SKU. Click ▸ to open a level, a SKU to see its detail. Weeks start on Monday; * marks a week that is not complete.</p>
-        <div class="scroll pivot" id="pivot"><p class="empty">Loading weekly sales…</p></div>
-      </section>
-      <section class="panel">
-        <h2>Gross margin by category <span class="code">MG-3</span></h2>
-        <p class="sub">Same scale across categories. Figure on the right is the 7-day average.</p>
-        <div class="multiples" id="multiples"></div>
-      </section>
+      <div class="card tabhead"><span class="code">MG</span><h1>Margin</h1><span class="subt" id="mgSub"></span></div>
+      <div class="kpis" id="mgKpis"></div>
+      <div class="grid">
+        <article class="card c12 chart">
+          <header class="ch"><span class="code">MG-1</span><h2>Revenue and gross margin</h2><span class="subt">daily, last 90 days · weekend bars in amber</span></header>
+          <div class="cb"><div class="chart-box h300"><canvas id="chMargin"></canvas></div></div>
+        </article>
+        <article class="card c12">
+          <header class="ch"><span class="code">MG-2</span><h2>Margin pivot</h2><span class="subt">category → product type → SKU × week</span><span class="sp"></span>
+            <button class="btn" id="pvCollapse" type="button">Collapse all</button><button class="btn" data-csv="pivot" type="button">⤓ CSV</button></header>
+          <div class="filters">
+            <div class="fl"><span>View by</span><div class="seg" data-for="pvMetric" role="group" aria-label="View by"><button data-val="gp" class="on">Gross profit</button><button data-val="rev">Revenue</button><button data-val="mgn">Margin %</button><button data-val="units">Units</button></div></div>
+            <div class="fl"><span>Second metric</span><div class="seg second" data-for="pvSecond" role="group" aria-label="Second metric"><button data-val="">None</button><button data-val="mgn" class="on">Margin %</button><button data-val="rev">Revenue</button><button data-val="units">Units</button></div></div>
+            <div class="fl"><span>Compare</span><div class="seg" data-for="pvCompare" role="group" aria-label="Compare"><button data-val="" class="on">Off</button><button data-val="prev">vs prior week</button></div></div>
+          </div>
+          <div class="tscroll tall pivot" id="pivot"><p class="state">Loading…</p></div>
+          <footer class="rules"><b>Rules</b> Weeks start Monday; * marks a week with fewer than 7 days of data. Groups sort by the chosen metric. <b>Definitions</b> Margin % = (revenue − cost of goods) ÷ revenue, from totals; deltas in % for values and pp for margin.</footer>
+        </article>
+        <article class="card c12">
+          <header class="ch"><span class="code">MG-3</span><h2>Gross margin by category</h2><span class="subt">same scale for every category · figure = last 7 days</span></header>
+          <div class="cb"><div class="multiples" id="multiples"></div></div>
+        </article>
+      </div>
     </section>
 
     <!-- PRICE TESTS -->
     <section id="results" class="tab">
-      <p class="lead" id="resLead"></p>
-      <dl class="strip" id="resStrip"></dl>
-      <div class="cols-2-1">
-        <figure class="panel">
-          <figcaption><h2>Price change vs volume response <span class="code">PT-1</span></h2><p>Each dot is one past promo or price change, measured against the same SKU's 14 days before. Green: gross profit per day went up.</p></figcaption>
-          <div class="chart-box tall"><canvas id="chEpisodes"></canvas></div>
-        </figure>
-        <section class="panel">
-          <h2>Verdicts by type <span class="code">PT-2</span></h2>
-          <p class="sub">Gross profit per day during the episode vs the baseline.</p>
+      <div class="card tabhead"><span class="code">PT</span><h1>Price tests</h1><span class="subt">past promos and price changes vs each SKU's own 14-day baseline</span>
+        <span class="sp"></span><div class="seg" data-for="eType" role="group" aria-label="Type"><button data-val="" class="on">All</button><button data-val="promo">Promos</button><button data-val="price change">Price changes</button></div></div>
+      <p class="tabnote" id="resLead"></p>
+      <div class="kpis" id="ptKpis"></div>
+      <div class="grid">
+        <article class="card c8 chart">
+          <header class="ch"><span class="code">PT-1</span><h2>Price change vs volume response</h2><span class="subt">one dot per episode · green = GP per day went up</span></header>
+          <div class="cb"><div class="chart-box h340"><canvas id="chEpisodes"></canvas></div></div>
+        </article>
+        <article class="card c4">
+          <header class="ch"><span class="code">PT-2</span><h2>Verdicts</h2><span class="subt">count by type</span></header>
           <div id="verdictTable"></div>
-        </section>
+        </article>
+        <article class="card c12">
+          <header class="ch"><span class="code">PT-3</span><h2>All episodes</h2><span class="subt" id="epSub"></span><span class="sp"></span>
+            <label class="fl inline"><span>Verdict</span><select id="eVerdict"><option value="">All verdicts</option></select></label>
+            <button class="btn" data-csv="episodes" type="button">⤓ CSV</button></header>
+          <div class="tscroll tall"><div id="episodeTable"></div></div>
+          <footer class="rules"><b>Rules</b> Baseline = units and gross profit per day over the 14 days before the change; during = up to the first 14 days. Episodes with under 1 unit/day in the baseline are left out. ● running = the change is still live.</footer>
+        </article>
       </div>
-      <section class="panel flush">
-        <div class="pad head"><h2>All episodes <span class="code">PT-3</span></h2><button class="ghost sm" id="episodesCsv" type="button">Export CSV</button></div>
-        <div class="toolbar pad-x">
-          <label class="field"><span>Type</span><select id="eType"><option value="">Promos and price changes</option><option value="promo">Promos</option><option value="price change">Price changes</option></select></label>
-          <label class="field"><span>Verdict</span><select id="eVerdict"><option value="">All verdicts</option></select></label>
-        </div>
-        <div class="scroll" id="episodeTable"></div>
-      </section>
-      <p class="note">Baseline: average units and gross profit per day over the 14 days before the change. During: up to the first 14 days of the change. Episodes with no sales in the baseline are left out.</p>
     </section>
 
     <!-- CUSTOMERS -->
     <section id="customers" class="tab">
-      <p class="lead" id="custLead"></p>
-      <div class="cols-2-1">
-        <section class="panel flush">
-          <h2 class="pad">Personas <span class="code">CU-1</span></h2>
-          <p class="sub pad-x" id="recon"></p>
-          <div class="scroll" id="personaTable"></div>
-        </section>
-        <figure class="panel">
-          <figcaption><h2>Basket size vs price sensitivity <span class="code">CU-2</span></h2><p>Bubble size: number of customers.</p></figcaption>
-          <div class="chart-box"><canvas id="chPersona"></canvas></div>
-        </figure>
+      <div class="card tabhead"><span class="code">CU</span><h1>Customers</h1><span class="subt">personas, price sensitivity and A/B tests · IDs only, no personal data</span></div>
+      <p class="tabnote" id="custLead"></p>
+      <div class="kpis" id="cuKpis"></div>
+      <div class="grid">
+        <article class="card c7">
+          <header class="ch"><span class="code">CU-1</span><h2>Personas</h2><span class="subt" id="recon"></span><span class="sp"></span><button class="btn" data-csv="personas" type="button">⤓ CSV</button></header>
+          <div class="tscroll"><div id="personaTable"></div></div>
+        </article>
+        <article class="card c5 chart">
+          <header class="ch"><span class="code">CU-2</span><h2>Basket vs price sensitivity</h2><span class="subt">bubble = customers</span></header>
+          <div class="cb"><div class="chart-box h260"><canvas id="chPersona"></canvas></div></div>
+        </article>
+        <article class="card c12">
+          <header class="ch"><span class="code">CU-3</span><h2>A/B test builder</h2><span class="subt">same test name + customer → same group, every time</span></header>
+          <form class="filters" id="abForm">
+            <label class="fl"><span>Test name</span><input id="abName" value="snack-price-dec" required maxlength="60"></label>
+            <fieldset class="fl"><legend>Personas</legend><div id="abPersonas" class="checks-inline"></div></fieldset>
+            <label class="fl"><span>Sensitivity from</span><input id="abSensMin" type="number" min="0" max="1" step="0.05" value="0"></label>
+            <label class="fl"><span>to</span><input id="abSensMax" type="number" min="0" max="1" step="0.05" value="1"></label>
+            <label class="fl"><span>Ordered in last</span><select id="abRecent"><option value="90">90 days</option><option value="30">30 days</option><option value="14">14 days</option></select></label>
+            <div class="fl"><span>Group B share</span><div class="seg" data-for="abShare" role="group" aria-label="Group B share"><button data-val="0.5" class="on" type="button">50%</button><button data-val="0.2" type="button">20%</button><button data-val="0.1" type="button">10%</button></div></div>
+            <button class="btn primary" type="submit">Build groups</button>
+          </form>
+          <div class="cb" id="abOut"><p class="state">Pick the audience and press Build groups. The split and a balance check appear here.</p></div>
+          <footer class="rules"><b>Rules</b> Balanced = every standardized difference under 0.1 and at least 100 customers per group. <b>Definitions</b> Standardized difference = (mean B − mean A) ÷ pooled standard deviation.</footer>
+        </article>
       </div>
-      <section class="panel">
-        <h2>A/B test builder <span class="code">CU-3</span></h2>
-        <p class="sub">Pick who is in the test, then split them. The same test name always puts the same customer in the same group, so the list can be rebuilt any time.</p>
-        <form class="ab" id="abForm">
-          <label class="field"><span>Test name</span><input id="abName" value="snack-price-dec" required maxlength="60"></label>
-          <fieldset class="field"><legend>Personas</legend><div id="abPersonas" class="checks-inline"></div></fieldset>
-          <label class="field"><span>Price sensitivity from</span><input id="abSensMin" type="number" min="0" max="1" step="0.05" value="0"></label>
-          <label class="field"><span>to</span><input id="abSensMax" type="number" min="0" max="1" step="0.05" value="1"></label>
-          <label class="field"><span>Ordered in the last</span><select id="abRecent"><option value="90">90 days</option><option value="30">30 days</option><option value="14">14 days</option></select></label>
-          <label class="field"><span>Group B share</span><select id="abShare"><option value="0.5">50%</option><option value="0.2">20%</option><option value="0.1">10%</option></select></label>
-          <button class="primary" type="submit">Build groups</button>
-        </form>
-        <div id="abOut"></div>
-      </section>
-      <p class="note">Customers are synthetic and carry IDs only, no personal data.</p>
     </section>
 
     <!-- DESK -->
     <section id="desk" class="tab">
-      <div class="toolbar">
-        <label class="field"><span>Reviewing as</span><input id="actor" placeholder="Your name" autocomplete="name"></label>
-        <p class="sub grow" id="queueNote"></p>
+      <div class="card tabhead"><span class="code">RD</span><h1>Review desk</h1><span class="subt" id="rdSub"></span><span class="sp"></span>
+        <label class="fl inline"><span>Reviewing as</span><input id="actor" placeholder="Your name" autocomplete="name"></label></div>
+      <p class="tabnote" id="queueNote"></p>
+      <div class="kpis" id="rdKpis"></div>
+      <div class="grid">
+        <article class="card c12">
+          <header class="ch"><span class="code">RD-1</span><h2>Review queue</h2><span class="subt" id="queueSub"></span><span class="sp"></span><button class="btn" data-csv="queue" type="button">⤓ CSV</button></header>
+          <div class="tscroll tall"><div id="queueTable"></div></div>
+        </article>
+        <article class="card c12">
+          <header class="ch"><span class="code">RD-2</span><h2>Decision log</h2><span class="subt">kept in this browser for the public demo</span><span class="sp"></span><button class="btn" data-csv="log" type="button">⤓ CSV</button></header>
+          <div class="tscroll"><div id="logTable"></div></div>
+        </article>
       </div>
-      <section class="panel flush">
-        <div class="pad head"><h2>Review queue <span class="code">RD-1</span></h2><button class="ghost sm" id="queueCsv" type="button">Export CSV</button></div>
-        <p class="sub pad-x" id="queueSub"></p>
-        <div class="scroll" id="queueTable"></div>
-      </section>
-      <section class="panel flush">
-        <div class="pad head"><h2>Decision log <span class="code">RD-2</span></h2><button class="ghost sm" id="logCsv" type="button">Export CSV</button></div>
-        <p class="sub pad-x">Who decided what, when, and at which price. In this public demo the log lives in your browser.</p>
-        <div class="scroll" id="logTable"></div>
-      </section>
     </section>
   </main>
 
-  <footer class="wrap foot">
-    <p>Mercury is a portfolio project. All data is synthetic. Rules are a generic design, not any company's.</p>
-  </footer>
+  <footer class="foot">Mercury is a portfolio project · all data is synthetic · rules are a generic design, not any company's · build __BUILD__</footer>
 
   <div class="scrim" id="scrim" hidden></div>
   <aside class="drawer" id="drawer" hidden aria-label="SKU detail">
-    <button class="close" id="closeDrawer" aria-label="Close">×</button>
+    <button class="btn close" id="closeDrawer" type="button">✕ Close</button>
     <div id="detail"></div>
   </aside>
 
   <script src="vendor/chart.umd.min.js"></script>
-  <script src="app.js"></script>
+  <script src="app.js?v=__BUILD__"></script>
 </body>
 </html>

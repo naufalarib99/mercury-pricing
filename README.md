@@ -8,7 +8,7 @@ Inspired by real pricing work in e-grocery. The rules, numbers and code here are
 
 ## What it does
 
-1. **Generates a day of synthetic data**: 2,000 SKUs, 4 competitors, campaigns, stock, overrides and 60 days of sales, with deliberately broken rows.
+1. **Generates a day of synthetic data**: 8,000 SKUs in 14 categories, 6 competitors, campaigns, stock, overrides and 90 days of sales (weekend and payday lifts, a price war in two categories), with deliberately broken rows.
 2. **Checks the data first.** Too few SKUs, too many missing costs or duplicate SKUs → the engine stops, writes `error_report.json`, and leaves yesterday's snapshot untouched.
 3. **Prices every SKU** and records why:
    - picks a reference competitor price (drops stale prices, below-cost prices and extreme promos via median − k × IQR),
@@ -16,9 +16,13 @@ Inspired by real pricing work in e-grocery. The rules, numbers and code here are
    - never goes below the category's minimum margin,
    - rounds up to a psychological price (…900 / …90),
    - assigns one reason code: `OVERRIDE → CAMPAIGN → NO_COMP_DATA → MARGIN_FLOOR → CLEARANCE → INDEX_MATCH`.
-4. **Publishes a static snapshot** to a dashboard with 5 tabs: Overview, Proposed prices, Margin, Vs competitors, Desk.
-5. **Explains every price** step by step in a side panel (reference, target index, margin floor, rounding, reason).
-6. **Desk approval**: approve / reject / hold with who, when, old and new price. In this public demo the log is kept in the visitor's browser.
+4. **Publishes a static snapshot** to a pricing desk with 5 views:
+   - **Overview**: a one-paragraph brief of the day, gross-profit impact by category at constant volume, size of the changes, why each price was set, and the data checks that ran.
+   - **Proposed prices**: all SKUs, searchable, filterable and sortable.
+   - **Competitors**: head to head against each competitor and a category × competitor price-index heatmap.
+   - **Margin**: 90 days of revenue and gross margin, plus small multiples per category.
+   - **Review desk**: changes of 15% or more queue for approve / reject / hold, with a decision log (kept in the visitor's browser in this public demo).
+5. **Explains every price** in a side panel: a price ladder (cost, margin floor, every competitor, current, proposed) and the calculation step by step.
 
 ```mermaid
 flowchart LR
@@ -69,4 +73,4 @@ site/                  dashboard (plain HTML/JS, Chart.js)
 ## License
 
 © 2026 Naufal Arib Damarwan. All rights reserved. Shared for portfolio review only; no permission is granted to copy, modify or reuse this code.
-Chart.js (`site/vendor/`) is MIT-licensed by its authors.
+Chart.js (`site/vendor/`) is MIT-licensed by its authors. IBM Plex and Source Serif 4 (`site/vendor/fonts/`) are under the SIL Open Font License.

@@ -1,223 +1,431 @@
-/* Mercury dashboard. Plain JS, reads data/snapshot.json. Desk decisions are kept in this browser (demo). */
-const S = { snap: null, rows: [], page: 0, charts: {}, decisions: [] };
-const PAGE = 50;
-const REASONS = ["OVERRIDE", "CAMPAIGN", "NO_COMP_DATA", "MARGIN_FLOOR", "CLEARANCE", "INDEX_MATCH"];
-const COLORS = ["#2f5d8a", "#b04a2f", "#2f7a4f", "#a8761a", "#6b5b95", "#3f8f8f", "#8a6d3b", "#7a7a75"];
+/* Mercury pricing desk. Plain JS over one snapshot JSON. Review decisions are kept in this browser (demo). */
+"use strict";
 
+const S = { snap: null, byId: new Map(), rows: [], sort: { key: "gp_abs", dir: -1 }, page: 0, decisions: [], lastFocus: null };
+const PAGE = 100;
+const REASONS = [
+  ["OVERRIDE", "Override", "Set by hand"],
+  ["CAMPAIGN", "Campaign", "Active campaign price"],
+  ["NO_COMP_DATA", "No competitor data", "No fresh competitor price, current price kept"],
+  ["MARGIN_FLOOR", "Margin floor", "Matching the competitor would break minimum margin"],
+  ["CLEARANCE", "Clearance", "Overstocked, priced lower to move stock"],
+  ["INDEX_MATCH", "Index match", "Priced to the category's target index"],
+];
+const REASON_LABEL = Object.fromEntries(REASONS.map(([k, l]) => [k, l]));
+
+/* ---------- helpers ---------- */
 const $ = (id) => document.getElementById(id);
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const rp = (n) => (n == null ? "–" : "Rp" + Math.round(n).toLocaleString("id-ID"));
+const int = (n) => (n == null ? "–" : Math.round(n).toLocaleString("en-US"));
+const rp = (n) => (n == null ? "–" : "Rp" + Math.round(n).toLocaleString("en-US"));
 const pct = (x, d = 1) => (x == null ? "–" : (x * 100).toFixed(d) + "%");
 const idx = (x) => (x == null ? "–" : x.toFixed(2));
+const sign = (x) => (x > 0 ? "+" : x < 0 ? "−" : "");
+const spct = (x) => (x == null ? "–" : sign(x) + Math.abs(x * 100).toFixed(1) + "%");
+function rpc(n) {
+  const a = Math.abs(n);
+  const v = a >= 1e9 ? (a / 1e9).toFixed(2) + "B" : a >= 1e6 ? (a / 1e6).toFixed(1) + "M" : a >= 1e3 ? (a / 1e3).toFixed(0) + "K" : String(Math.round(a));
+  return sign(n) + "Rp" + v;
+}
 const dirOf = (r) => (r.proposed > r.current ? "up" : r.proposed < r.current ? "down" : "same");
-const signed = (x) => (x == null ? "–" : (x > 0 ? "+" : "") + (x * 100).toFixed(1) + "%");
-
+const cls = (x) => (x > 0 ? "up" : x < 0 ? "down" : "muted");
 function store(key, val) {
-  try { if (val === undefined) return localStorage.getItem(key); localStorage.setItem(key, val); } catch { return null; }
+  try { if (val === undefined) return localStorage.getItem(key); localStorage.setItem(key, val); return true; } catch { return null; }
+}
+const tag = (reason) => `<span class="tag ${reason}">${esc(REASON_LABEL[reason] || reason)}</span>`;
+const fmtDate = (iso) => new Date(iso + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+
+function table(cols, rows, { click = false, sortable = false, empty = "No rows." } = {}) {
+  const head = cols.map((c) => {
+    const s = sortable && c.sort ? ` data-sort="${c.sort}" tabindex="0"${S.sort.key === c.sort ? ` aria-sort="${S.sort.dir > 0 ? "ascending" : "descending"}"` : ""}` : "";
+    return `<th class="${c.n ? "n" : ""}" scope="col"${s}>${esc(c.t)}</th>`;
+  }).join("");
+  const body = rows.length ? rows.map((r) => `<tr${click ? ` class="click" tabindex="0" data-sku="${esc(r.sku)}"` : ""}>${r.cells
+    .map((cell, i) => `<td class="${cols[i].n ? "n " : ""}${cell?.cls || ""}"${cell?.style ? ` style="${cell.style}"` : ""}>${cell?.html ?? esc(cell)}</td>`).join("")}</tr>`).join("")
+    : `<tr><td colspan="${cols.length}" class="empty">${empty}</td></tr>`;
+  return `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
-function table(head, rows, opts = {}) {
-  const th = head.map((h) => `<th class="${h.n ? "n" : ""}">${esc(h.t)}</th>`).join("");
-  const tr = rows.map((r) => `<tr${opts.click ? ` class="click" data-sku="${esc(r.sku)}"` : ""}>${r.cells
-    .map((c, i) => `<td class="${head[i].n ? "n" : ""} ${c.cls || ""}">${c.html ?? esc(c)}</td>`).join("")}</tr>`).join("");
-  return `<table><thead><tr>${th}</tr></thead><tbody>${tr || `<tr><td colspan="${head.length}" class="muted">No rows</td></tr>`}</tbody></table>`;
-}
-
+const charts = {};
 function chart(id, cfg) {
-  S.charts[id]?.destroy();
-  S.charts[id] = new Chart($(id), { ...cfg, options: { responsive: true, maintainAspectRatio: true, animation: false,
-    plugins: { legend: { display: cfg.data.datasets.length > 1 } }, ...cfg.options } });
+  charts[id]?.destroy();
+  charts[id] = new Chart($(id), cfg);
 }
 
-/* ---------- Overview ---------- */
+/* ---------- overview ---------- */
+function queue() {
+  const t = S.snap.config.desk.review_change;
+  const done = new Set(S.decisions.filter((d) => d.snapshot_date === S.snap.as_of).map((d) => d.sku_id));
+  return S.snap.skus.filter((r) => Math.abs(r.change_pct ?? 0) >= t && !done.has(r.sku_id))
+    .sort((a, b) => Math.abs(b.gp_impact) - Math.abs(a.gp_impact));
+}
+
 function renderOverview() {
-  const s = S.snap, rows = s.skus;
+  const s = S.snap, rows = s.skus, m = s.summary;
   const up = rows.filter((r) => dirOf(r) === "up").length, down = rows.filter((r) => dirOf(r) === "down").length;
-  const avgM = rows.reduce((a, r) => a + r.margin, 0) / rows.length;
-  const dq = s.data_quality;
-  $("kpis").innerHTML = [
-    ["SKUs priced", rows.length.toLocaleString("en")],
-    ["Price up / down", `${up} / ${down}`],
-    ["Avg proposed margin", pct(avgM)],
-    ["Hit margin floor", (s.summary.reasons.MARGIN_FLOOR || 0).toLocaleString("en")],
-    ["Bad rows skipped", `${dq.duplicate_sku_rows + dq.skus_without_cost}`],
-  ].map(([l, v]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${esc(v)}</div></div>`).join("");
+  const gp = rows.reduce((a, r) => a + r.gp_impact, 0);
+  const marginNow = rows.reduce((a, r) => a + (r.current - r.cost) / r.current, 0) / rows.length;
+  const marginNew = rows.reduce((a, r) => a + r.margin, 0) / rows.length;
+  const q = queue().length;
 
-  const rs = REASONS.filter((r) => s.summary.reasons[r]);
-  chart("chReasons", { type: "bar", data: { labels: rs, datasets: [{ data: rs.map((r) => s.summary.reasons[r]), backgroundColor: COLORS[0] }] },
-    options: { indexAxis: "y" } });
-  const comps = Object.keys(s.summary.ref_competitors).sort();
-  chart("chRef", { type: "bar", data: { labels: comps, datasets: [{ data: comps.map((c) => s.summary.ref_competitors[c]), backgroundColor: COLORS[5] }] } });
+  $("lead").innerHTML = `On ${fmtDate(s.as_of)} Mercury proposes <b class="up">${int(up)} price increases</b> and
+    <b class="down">${int(down)} decreases</b> across ${int(rows.length)} SKUs. At the last 30 days' volume that is
+    <b>${rpc(gp)}</b> of gross profit. ${int(m.reasons.MARGIN_FLOOR || 0)} SKUs are held at their margin floor, and
+    <b>${int(q)}</b> changes of ${pct(s.config.desk.review_change, 0)} or more are waiting for review.`;
 
-  const cats = s.summary.categories;
+  $("strip").innerHTML = [
+    ["SKUs priced", int(rows.length), ""],
+    ["Up / down", `${int(up)} / ${int(down)}`, ""],
+    ["GP impact, 30 days", rpc(gp), "at constant volume"],
+    ["Avg margin", pct(marginNew), `was ${pct(marginNow)}`],
+    ["Review queue", int(q), `≥ ${pct(s.config.desk.review_change, 0)} change`],
+  ].map(([t, v, n]) => `<div><dt>${t}</dt><dd>${v}${n ? `<small>${n}</small>` : ""}</dd></div>`).join("");
+
+  const cats = Object.entries(m.categories).sort((a, b) => a[1].gp_impact - b[1].gp_impact);
+  chart("chImpact", {
+    type: "bar",
+    data: { labels: cats.map((c) => c[0]), datasets: [{ data: cats.map((c) => c[1].gp_impact / 1e6),
+      backgroundColor: cats.map((c) => (c[1].gp_impact < 0 ? css("--down") : css("--up"))), barThickness: 14 }] },
+    options: { indexAxis: "y", maintainAspectRatio: false, plugins: { legend: { display: false },
+      tooltip: { callbacks: { label: (c) => rpc(c.raw * 1e6) } } },
+      scales: { x: { title: { display: true, text: "Gross profit change, Rp million" }, grid: { color: (c) => (c.tick.value === 0 ? css("--ink-2") : css("--rule")) } },
+        y: { grid: { display: false } } } },
+  });
+
+  const h = m.change_histogram, neg = (b) => b.bucket.startsWith("<") || b.bucket.startsWith("-");
+  chart("chHist", {
+    type: "bar",
+    data: { labels: h.map((b) => b.bucket), datasets: [{ data: h.map((b) => b.skus),
+      backgroundColor: h.map((b) => (b.bucket === "No change" ? css("--ink-3") : neg(b) ? css("--down") : css("--up"))) }] },
+    options: { maintainAspectRatio: false, plugins: { legend: { display: false } },
+      scales: { x: { grid: { display: false }, ticks: { maxRotation: 60, minRotation: 60 } }, y: { title: { display: true, text: "SKUs" } } } },
+  });
+
+  const colors = { OVERRIDE: css("--ink"), CAMPAIGN: css("--ink-2"), NO_COMP_DATA: css("--rule-2"), MARGIN_FLOOR: css("--up"), CLEARANCE: css("--warn"), INDEX_MATCH: css("--accent") };
+  const total = rows.length;
+  $("reasonBar").innerHTML = REASONS.map(([k]) => `<span style="width:${((m.reasons[k] || 0) / total) * 100}%;background:${colors[k]}" title="${esc(REASON_LABEL[k])}: ${int(m.reasons[k] || 0)}"></span>`).join("");
+  $("reasonLegend").innerHTML = REASONS.map(([k, l, d]) => `<li><i style="background:${colors[k]}"></i><span>${l}</span><span class="num">${int(m.reasons[k] || 0)}</span><em>${d}</em></li>`).join("");
+
+  $("checks").innerHTML = m.data_health.map((c) => `<li><span class="mark ${c.blocking ? (c.ok ? "ok" : "bad") : "info"}">${c.blocking ? (c.ok ? "✓" : "✕") : "–"}</span>
+    <span>${esc(c.check)}<small>${esc(c.limit)}</small></span><span class="num">${int(c.value)}</span></li>`).join("");
+
+  const maxGp = Math.max(...cats.map((c) => Math.abs(c[1].gp_impact)));
+  const catRows = Object.entries(m.categories).sort((a, b) => b[1].skus - a[1].skus);
   $("catTable").innerHTML = table(
-    [{ t: "Category" }, { t: "SKUs", n: 1 }, { t: "Up", n: 1 }, { t: "Down", n: 1 }, { t: "No change", n: 1 }, { t: "Avg index", n: 1 }, { t: "Avg margin", n: 1 }],
-    Object.entries(cats).map(([k, v]) => ({ cells: [k, v.skus, v.up, v.down, v.same, idx(v.avg_index), pct(v.avg_margin)] })));
+    [{ t: "Category" }, { t: "SKUs", n: 1 }, { t: "Up", n: 1 }, { t: "Down", n: 1 }, { t: "Avg index", n: 1 }, { t: "Avg margin", n: 1 }, { t: "In review", n: 1 }, { t: "GP impact, 30d", n: 1 }],
+    catRows.map(([k, v]) => ({ cells: [k, int(v.skus), int(v.up), int(v.down), idx(v.avg_index), pct(v.avg_margin), int(v.review),
+      { html: `<span class="${cls(v.gp_impact)}">${rpc(v.gp_impact)}</span><span class="bar ${v.gp_impact < 0 ? "down" : "up"}" style="width:${(Math.abs(v.gp_impact) / maxGp) * 80}px"></span>` }] })));
 }
 
-/* ---------- Proposed prices ---------- */
-function filtered() {
-  const q = $("fSearch").value.trim().toLowerCase(), cat = $("fCat").value, rs = $("fReason").value, d = $("fDir").value;
-  return S.snap.skus.filter((r) => (!q || r.sku_id.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)) &&
-    (!cat || r.category === cat) && (!rs || r.reason === rs) && (!d || dirOf(r) === d))
-    .sort((a, b) => Math.abs(b.change_pct ?? 0) - Math.abs(a.change_pct ?? 0));
-}
+/* ---------- proposed prices ---------- */
+const SORTERS = {
+  sku_id: (r) => r.sku_id, name: (r) => r.name, category: (r) => r.category, current: (r) => r.current, proposed: (r) => r.proposed,
+  change_pct: (r) => r.change_pct ?? 0, index: (r) => r.index ?? -1, margin: (r) => r.margin, qty_30d: (r) => r.qty_30d,
+  gp_impact: (r) => r.gp_impact, gp_abs: (r) => Math.abs(r.gp_impact), reason: (r) => r.reason,
+};
 
 function renderPrices() {
-  S.rows = filtered();
+  const q = $("fSearch").value.trim().toLowerCase(), cat = $("fCat").value, rs = $("fReason").value, d = $("fDir").value;
+  const key = SORTERS[S.sort.key], dir = S.sort.dir;
+  S.rows = S.snap.skus.filter((r) => (!q || r.sku_id.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)) &&
+    (!cat || r.category === cat) && (!rs || r.reason === rs) && (!d || dirOf(r) === d))
+    .sort((a, b) => { const x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : 0) * dir; });
   const pages = Math.max(1, Math.ceil(S.rows.length / PAGE));
   S.page = Math.min(S.page, pages - 1);
   const slice = S.rows.slice(S.page * PAGE, (S.page + 1) * PAGE);
-  $("fCount").textContent = `${S.rows.length.toLocaleString("en")} SKUs · biggest change first`;
-  $("page").textContent = `Page ${S.page + 1} of ${pages}`;
+  const filtered = q || cat || rs || d;
+  $("fCount").textContent = `${int(S.rows.length)} of ${int(S.snap.skus.length)} SKUs${S.sort.key === "gp_abs" ? " · largest gross-profit impact first" : ""}`;
+  $("page").textContent = S.rows.length ? `${int(S.page * PAGE + 1)}–${int(S.page * PAGE + slice.length)} of ${int(S.rows.length)}` : "";
+  $("prev").disabled = S.page === 0; $("next").disabled = S.page >= pages - 1;
   $("priceTable").innerHTML = table(
-    [{ t: "SKU" }, { t: "Name" }, { t: "Category" }, { t: "Current", n: 1 }, { t: "Proposed", n: 1 }, { t: "Change", n: 1 },
-      { t: "Ref comp" }, { t: "Index", n: 1 }, { t: "Margin", n: 1 }, { t: "Reason" }],
-    slice.map((r) => ({ sku: r.sku_id, cells: [r.sku_id, r.name, r.category, rp(r.current), rp(r.proposed),
-      { html: signed(r.change_pct), cls: dirOf(r) }, r.ref_competitor || "–", idx(r.index), pct(r.margin),
-      { html: `<span class="tag ${r.reason}">${r.reason}</span>` }] })), { click: true });
+    [{ t: "SKU", sort: "sku_id" }, { t: "Product", sort: "name" }, { t: "Category", sort: "category" }, { t: "Current", n: 1, sort: "current" },
+      { t: "Proposed", n: 1, sort: "proposed" }, { t: "Change", n: 1, sort: "change_pct" }, { t: "Index", n: 1, sort: "index" },
+      { t: "Margin", n: 1, sort: "margin" }, { t: "Units 30d", n: 1, sort: "qty_30d" }, { t: "GP impact", n: 1, sort: "gp_impact" }, { t: "Reason", sort: "reason" }],
+    slice.map((r) => ({ sku: r.sku_id, cells: [{ html: `<span class="id num">${r.sku_id}</span>` }, { html: esc(r.name), cls: "prod" }, r.category,
+      rp(r.current), rp(r.proposed),
+      { html: `<span class="${cls(r.change_pct)}">${spct(r.change_pct)}</span><span class="bar ${dirOf(r)}" style="width:${Math.min(Math.abs(r.change_pct || 0), 0.3) / 0.3 * 36}px"></span>` },
+      idx(r.index), pct(r.margin), int(r.qty_30d), { html: `<span class="${cls(r.gp_impact)}">${rpc(r.gp_impact)}</span>` }, { html: tag(r.reason) }] })),
+    { click: true, sortable: true, empty: filtered ? `No SKUs match these filters.<button class="ghost" data-clear>Clear filters</button>` : "No SKUs in this snapshot." });
 }
 
-/* ---------- Margin ---------- */
+/* ---------- competitors ---------- */
+function heat(i) {
+  if (i == null) return "";
+  const t = Math.max(-1, Math.min(1, (i - 1) / 0.08));
+  return t < 0 ? `background:rgba(45,106,79,${(-t * 0.32).toFixed(3)})` : `background:rgba(168,72,26,${(t * 0.32).toFixed(3)})`;
+}
+
+function renderCompetitors() {
+  const m = S.snap.summary, h = Object.entries(m.head_to_head);
+  const tot = h.reduce((a, [, v]) => ({ skus: a.skus + v.skus, cheaper: a.cheaper + v.cheaper, pricier: a.pricier + v.pricier }), { skus: 0, cheaper: 0, pricier: 0 });
+  const hardest = [...h].sort((a, b) => b[1].pricier / b[1].skus - a[1].pricier / a[1].skus)[0];
+  $("compLead").innerHTML = `Across ${h.length} competitors, proposed prices are <b class="down">cheaper on ${pct(tot.cheaper / tot.skus, 0)}</b> of
+    overlapping SKUs and <b class="up">pricier on ${pct(tot.pricier / tot.skus, 0)}</b>. ${esc(hardest[0])} is the hardest to beat: we are pricier on
+    ${pct(hardest[1].pricier / hardest[1].skus, 0)} of the SKUs we share.`;
+
+  const c = { cheaper: css("--down"), same: css("--rule-2"), pricier: css("--up") };
+  $("h2hTable").innerHTML = table(
+    [{ t: "Competitor" }, { t: "SKUs compared", n: 1 }, { t: "Cheaper · same · pricier" }, { t: "Cheaper", n: 1 }, { t: "Pricier", n: 1 }, { t: "Avg index", n: 1 }, { t: "Chosen as reference", n: 1 }],
+    h.map(([k, v]) => ({ cells: [k, int(v.skus),
+      { html: `<span class="split">${["cheaper", "same", "pricier"].map((x) => `<span style="width:${(v[x] / v.skus) * 100}%;background:${c[x]}"></span>`).join("")}</span>` },
+      { html: `<span class="down">${pct(v.cheaper / v.skus, 0)}</span>` }, { html: `<span class="up">${pct(v.pricier / v.skus, 0)}</span>` },
+      idx(v.avg_index), int(m.ref_competitors[k] || 0)] })));
+
+  const comps = h.map(([k]) => k);
+  const mx = Object.entries(m.index_matrix);
+  $("matrix").innerHTML = table([{ t: "Category" }, ...comps.map((k) => ({ t: k, n: 1 }))],
+    mx.map(([cat, row]) => ({ cells: [cat, ...comps.map((k) => ({ html: idx(row[k]), cls: "heat", style: heat(row[k]) }))] })));
+
+  const top = S.snap.skus.filter((r) => r.index != null).sort((a, b) => b.index - a.index).slice(0, 25);
+  $("topIndex").innerHTML = table(
+    [{ t: "SKU" }, { t: "Product" }, { t: "Proposed", n: 1 }, { t: "Reference", n: 1 }, { t: "Index", n: 1 }, { t: "Margin", n: 1 }, { t: "Reason" }],
+    top.map((r) => ({ sku: r.sku_id, cells: [{ html: `<span class="id num">${r.sku_id}</span>` }, { html: esc(r.name), cls: "prod" }, rp(r.proposed),
+      `${rp(r.ref_price)} · ${r.ref_competitor}`, { html: `<span class="up">${idx(r.index)}</span>` }, pct(r.margin), { html: tag(r.reason) }] })), { click: true });
+}
+
+/* ---------- margin ---------- */
 function renderMargin() {
-  const s = S.snap, cat = $("mCat").value;
-  const labels = s.summary.margin_daily.map((d) => d.date.slice(5));
-  const ds = [{ label: "All categories", data: s.summary.margin_daily.map((d) => d.margin * 100), borderColor: COLORS[0], pointRadius: 0, tension: 0 }];
-  if (cat) {
-    const m = Object.fromEntries(s.summary.margin_daily_category.filter((d) => d.category === cat).map((d) => [d.date, d.margin]));
-    ds.push({ label: cat, data: s.summary.margin_daily.map((d) => (m[d.date] ?? null) * 100), borderColor: COLORS[1], pointRadius: 0, tension: 0 });
-  }
-  chart("chMargin", { type: "line", data: { labels, datasets: ds },
-    options: { scales: { y: { title: { display: true, text: "Gross margin (%)" } } } } });
+  const d = S.snap.summary.margin_daily;
+  chart("chMargin", {
+    data: { labels: d.map((x) => x.date.slice(5)), datasets: [
+      { type: "line", label: "Gross margin", data: d.map((x) => x.margin * 100), borderColor: css("--accent"), borderWidth: 2, pointRadius: 0, yAxisID: "m", tension: 0 },
+      { type: "bar", label: "Revenue", data: d.map((x) => x.revenue / 1e6), backgroundColor: css("--rule-2"), yAxisID: "r" }] },
+    options: { maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+      plugins: { legend: { position: "top", align: "end", labels: { boxWidth: 12 } },
+        tooltip: { callbacks: { label: (c) => (c.dataset.yAxisID === "m" ? `Margin ${c.raw.toFixed(1)}%` : `Revenue ${rpc(c.raw * 1e6)}`) } } },
+      scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 12 } },
+        r: { position: "left", title: { display: true, text: "Revenue, Rp million" }, grid: { color: css("--rule") } },
+        m: { position: "right", title: { display: true, text: "Gross margin, %" }, grid: { display: false },
+          suggestedMin: Math.floor(Math.min(...d.map((x) => x.margin * 100)) - 2), suggestedMax: Math.ceil(Math.max(...d.map((x) => x.margin * 100)) + 2) } } },
+  });
+
+  const byCat = {};
+  for (const x of S.snap.summary.margin_daily_category) (byCat[x.category] ??= []).push(x.margin);
+  const all = Object.values(byCat).flat().filter((v) => v != null);
+  const lo = Math.min(...all), hi = Math.max(...all), W = 260, H = 54;
+  const y = (v) => H - 4 - ((v - lo) / (hi - lo)) * (H - 8);
+  $("multiples").innerHTML = Object.entries(byCat).sort().map(([cat, ser]) => {
+    const pts = ser.map((v, i) => `${((i / (ser.length - 1)) * W).toFixed(1)},${y(v ?? lo).toFixed(1)}`).join(" ");
+    const last7 = ser.slice(-7).filter((v) => v != null), avg = last7.reduce((a, b) => a + b, 0) / last7.length;
+    return `<div class="mult"><header><span>${esc(cat)}</span><b>${pct(avg)}</b></header>
+      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(cat)} gross margin, 90 days, 7-day average ${pct(avg)}">
+      <polyline points="${pts}" fill="none" stroke="${css("--accent")}" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg></div>`;
+  }).join("");
 }
 
-/* ---------- Vs competitors ---------- */
-function renderComp() {
-  const s = S.snap, cats = Object.keys(s.summary.categories);
-  chart("chIdxCat", { type: "bar", data: { labels: cats, datasets: [{ data: cats.map((c) => s.summary.categories[c].avg_index), backgroundColor: COLORS[0] }] },
-    options: { scales: { y: { min: 0.9, title: { display: true, text: "Index (1.00 = same as competitor)" } } } } });
-  const buckets = [["< 0.95", -Infinity, 0.95], ["0.95–1.00", 0.95, 1.0], ["1.00–1.05", 1.0, 1.05], ["1.05–1.10", 1.05, 1.1], ["≥ 1.10", 1.1, Infinity]];
-  const withIdx = s.skus.filter((r) => r.index != null);
-  chart("chIdxDist", { type: "bar", data: { labels: buckets.map((b) => b[0]),
-    datasets: [{ data: buckets.map(([, lo, hi]) => withIdx.filter((r) => r.index >= lo && r.index < hi).length), backgroundColor: COLORS[5] }] },
-    options: { scales: { y: { title: { display: true, text: "SKUs" } } } } });
-  const top = [...withIdx].sort((a, b) => b.index - a.index).slice(0, 20);
-  $("compTable").innerHTML = table(
-    [{ t: "SKU" }, { t: "Name" }, { t: "Proposed", n: 1 }, { t: "Ref comp" }, { t: "Ref price", n: 1 }, { t: "Index", n: 1 }, { t: "Reason" }],
-    top.map((r) => ({ sku: r.sku_id, cells: [r.sku_id, r.name, rp(r.proposed), r.ref_competitor, rp(r.ref_price), idx(r.index),
-      { html: `<span class="tag ${r.reason}">${r.reason}</span>` }] })), { click: true });
-}
-
-/* ---------- Desk ---------- */
-const DESK_KEY = "hl_decisions";
-
+/* ---------- desk ---------- */
 function loadDecisions() {
-  try { S.decisions = JSON.parse(store(DESK_KEY) || "[]"); } catch { S.decisions = []; }
+  try { S.decisions = JSON.parse(store("mercury_decisions") || "[]"); } catch { S.decisions = []; }
+}
+
+function decide(r, action, note = "") {
+  const actor = (store("mercury_actor") || "").trim();
+  if (!actor) return "Enter your name in “Reviewing as” first.";
+  S.decisions.unshift({ sku_id: r.sku_id, name: r.name, action, old_price: r.current, new_price: r.proposed,
+    note: note.slice(0, 280), actor, snapshot_date: S.snap.as_of, created_at: new Date().toISOString() });
+  S.decisions = S.decisions.slice(0, 1000);
+  const saved = store("mercury_decisions", JSON.stringify(S.decisions));
+  renderDesk();
+  return saved ? null : "Saved for this visit only: browser storage is blocked.";
 }
 
 function renderDesk() {
-  $("deskTable").innerHTML = table(
-    [{ t: "When" }, { t: "SKU" }, { t: "Action" }, { t: "Old", n: 1 }, { t: "New", n: 1 }, { t: "By" }, { t: "Note" }],
-    S.decisions.map((d) => ({ sku: d.sku_id, cells: [d.created_at.replace("T", " ").slice(0, 16), d.sku_id, d.action, rp(d.old_price), rp(d.new_price), d.actor, d.note || ""] })),
-    { click: true });
+  const q = queue(), t = S.snap.config.desk.review_change;
+  $("queueCount").textContent = q.length ? int(q.length) : "";
+  $("queueSub").textContent = `${int(q.length)} SKUs change by ${pct(t, 0)} or more and have no decision yet. Largest gross-profit impact first; showing the top 50.`;
+  $("queueNote").textContent = store("mercury_actor") ? "" : "Add your name to approve, reject or hold.";
+  $("queueTable").innerHTML = table(
+    [{ t: "SKU" }, { t: "Product" }, { t: "Current", n: 1 }, { t: "Proposed", n: 1 }, { t: "Change", n: 1 }, { t: "GP impact", n: 1 }, { t: "Reason" }, { t: "Decision" }],
+    q.slice(0, 50).map((r) => ({ sku: r.sku_id, cells: [{ html: `<span class="id num">${r.sku_id}</span>` }, { html: esc(r.name), cls: "prod" },
+      rp(r.current), rp(r.proposed), { html: `<span class="${cls(r.change_pct)}">${spct(r.change_pct)}</span>` },
+      { html: `<span class="${cls(r.gp_impact)}">${rpc(r.gp_impact)}</span>` }, { html: tag(r.reason) },
+      { html: `<span class="act" data-sku="${r.sku_id}"><button class="approve" data-act="approve">Approve</button><button class="reject" data-act="reject">Reject</button><button data-act="hold">Hold</button></span>` }] })),
+    { click: true, empty: "Queue is clear. Nothing above the review threshold is waiting." });
+  $("logTable").innerHTML = table(
+    [{ t: "When" }, { t: "SKU" }, { t: "Product" }, { t: "Decision" }, { t: "Old", n: 1 }, { t: "New", n: 1 }, { t: "By" }, { t: "Note" }],
+    S.decisions.map((d) => ({ sku: d.sku_id, cells: [new Date(d.created_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }),
+      { html: `<span class="id num">${esc(d.sku_id)}</span>` }, { html: esc(d.name || ""), cls: "prod" },
+      { html: `<span class="${d.action === "approve" ? "down" : d.action === "reject" ? "up" : "muted"}">${esc(d.action)}</span>` },
+      rp(d.old_price), rp(d.new_price), d.actor, d.note || ""] })),
+    { click: true, empty: "No decisions yet. Approve, reject or hold a price from the queue or any SKU's detail panel." });
 }
 
-/* ---------- Detail drawer ---------- */
-function openDetail(id) {
-  const r = S.snap.skus.find((x) => x.sku_id === id);
+/* ---------- detail drawer ---------- */
+function ladder(r) {
+  const cfg = S.snap.config.categories[r.category];
+  const floor = r.cost / (1 - cfg.min_margin);
+  const comps = Object.entries(r.comps);
+  const vals = [r.cost, floor, r.current, r.proposed, ...comps.map((c) => c[1])];
+  const lo = Math.min(...vals) * 0.97, hi = Math.max(...vals) * 1.03, W = 452, L = 14, R = W - 14;
+  const x = (v) => L + ((v - lo) / (hi - lo)) * (R - L);
+  const ours = [["cost", r.cost, "tick"], ["floor", floor, "floor"], ["now", r.current, "now"], ["proposed", r.proposed, "prop"]].sort((a, b) => a[1] - b[1]);
+  const rowsUsed = [];
+  const labels = ours.map(([label, v, kind]) => {
+    const px = x(v); let row = 0;
+    while (rowsUsed[row] != null && px - rowsUsed[row] < 110) row++;
+    rowsUsed[row] = px;
+    const anchor = px < 60 ? "start" : px > W - 60 ? "end" : "middle";
+    return `<text x="${px.toFixed(1)}" y="${86 + row * 15}" text-anchor="${anchor}" font-size="11" fill="${kind === "prop" ? css("--accent") : css("--ink-2")}" font-weight="${kind === "prop" ? 600 : 400}">${label} ${rp(v)}</text>`;
+  }).join("");
+  const marks = ours.map(([, v, kind]) => {
+    const px = x(v).toFixed(1);
+    if (kind === "floor") return `<line x1="${px}" x2="${px}" y1="36" y2="72" stroke="${css("--up")}" stroke-dasharray="3 3"/>`;
+    if (kind === "tick") return `<line x1="${px}" x2="${px}" y1="54" y2="66" stroke="${css("--ink-2")}" stroke-width="2"/>`;
+    if (kind === "now") return `<rect x="${px - 5}" y="55" width="10" height="10" fill="${css("--surface")}" stroke="${css("--ink")}" stroke-width="1.5"/>`;
+    return `<path d="M${px} 52 l8 8 -8 8 -8 -8z" fill="${css("--accent")}"/>`;
+  }).join("");
+  const compMarks = comps.map(([k, v]) => {
+    const px = x(v).toFixed(1), ref = k === r.ref_competitor;
+    return `<circle cx="${px}" cy="60" r="${ref ? 5.5 : 4}" fill="${ref ? css("--surface") : css("--ink-3")}" stroke="${ref ? css("--accent") : "none"}" stroke-width="2"/>
+      <text x="${px}" y="${ref ? 28 : 44}" text-anchor="middle" font-size="11" fill="${ref ? css("--accent") : css("--ink-3")}" font-weight="${ref ? 600 : 400}">${ref ? "ref " : ""}${esc(k.replace("Comp ", ""))}</text>`;
+  }).join("");
+  const h = 86 + (rowsUsed.length - 1) * 15 + 10;
+  return `<svg class="ladder" viewBox="0 0 ${W} ${h}" role="img" aria-label="Price ladder: cost, margin floor, competitor prices, current and proposed price">
+    <line x1="${L}" x2="${R}" y1="60" y2="60" stroke="${css("--rule-2")}"/>${compMarks}${marks}${labels}</svg>`;
+}
+
+function steps(r) {
+  const t = r.trace, cfg = S.snap.config, cat = cfg.categories[r.category];
+  if (r.reason === "OVERRIDE") return [`A manual override sets the price to ${rp(r.proposed)}.`];
+  if (r.reason === "CAMPAIGN") return [`An active campaign sets the price to ${rp(r.proposed)}.`];
+  if (r.reason === "NO_COMP_DATA") return [`No usable competitor price: ${t.competitors_seen} seen, ${t.dropped_stale} too old, ${t.dropped_below_cost} below cost. The current price ${rp(r.current)} is kept.`];
+  const index = t.overstock ? cat.index_target - cfg.clearance.index_discount : cat.index_target;
+  const floor = r.cost / (1 - cat.min_margin);
+  return [
+    `Reference: ${r.ref_competitor} at ${rp(r.ref_price)}, the cheapest of ${t.used} usable prices (${t.dropped_stale} too old, ${t.dropped_below_cost} below cost, ${t.dropped_outlier} extreme promo dropped).`,
+    `Target index ${idx(index)}${t.overstock ? ` (${r.category} ${idx(cat.index_target)} minus ${idx(cfg.clearance.index_discount)} clearance, stock covers ${r.doi} days)` : ` for ${r.category}`}: ${rp(r.ref_price)} × ${idx(index)} = ${rp(r.ref_price * index)}.`,
+    `Margin floor ${pct(cat.min_margin, 0)}: ${rp(r.cost)} ÷ ${(1 - cat.min_margin).toFixed(2)} = ${rp(floor)}. ${t.bound === "MARGIN_FLOOR" ? "The floor is higher, so the floor wins." : "The target clears the floor."}`,
+    `Rounded up to a price point: ${rp(t.raw_target)} → ${rp(r.proposed)}.`,
+  ];
+}
+
+function openDetail(id, opener) {
+  const r = S.byId.get(id);
   if (!r) return;
-  const t = r.trace, cfg = S.snap.config;
-  const steps = [];
-  if (r.reason === "OVERRIDE") steps.push(`Manual override sets the price to ${rp(r.proposed)}.`);
-  else if (r.reason === "CAMPAIGN") steps.push(`An active campaign sets the price to ${rp(r.proposed)}.`);
-  else if (r.reason === "NO_COMP_DATA") steps.push(`No fresh competitor price (${t.competitors_seen} seen, ${t.dropped_stale} stale). Current price kept.`);
-  else {
-    steps.push(`Reference: ${r.ref_competitor} at ${rp(r.ref_price)} (${t.used} fresh prices used, ${t.dropped_stale} stale, ${t.dropped_outlier} outlier and ${t.dropped_below_cost} below-cost dropped).`);
-    const index = t.overstock ? t.index_target - cfg.clearance.index_discount : t.index_target;
-    steps.push(`Target index ${idx(index)}${t.overstock ? ` (category ${idx(t.index_target)} minus clearance, DOI ${r.doi} > ${cfg.clearance.doi_threshold})` : ""} → ${rp(r.ref_price * index)}.`);
-    steps.push(`Margin floor at ${pct(t.min_margin, 0)}: cost ${rp(r.cost)} ÷ (1 − ${t.min_margin}) = ${rp(r.cost / (1 - t.min_margin))}. ${t.bound === "MARGIN_FLOOR" ? "Floor is higher, so the floor wins." : "Target is above the floor."}`);
-    steps.push(`Psychological rounding ${rp(t.raw_target)} → ${rp(r.proposed)}.`);
-  }
-  const actor = store("hl_actor") || "";
+  S.lastFocus = opener || document.activeElement;
+  const comps = Object.entries(r.comps).sort((a, b) => a[1] - b[1]);
+  const last = S.decisions.find((d) => d.sku_id === r.sku_id && d.snapshot_date === S.snap.as_of);
   $("detail").innerHTML = `
-    <h3>${esc(r.sku_id)} · ${esc(r.name)}</h3>
-    <p class="muted">${esc(r.category)} · <span class="tag ${r.reason}">${r.reason}</span></p>
-    <dl class="kv">
-      <dt>Current</dt><dd>${rp(r.current)}</dd>
-      <dt>Proposed</dt><dd class="${dirOf(r)}">${rp(r.proposed)} (${signed(r.change_pct)})</dd>
-      <dt>Cost</dt><dd>${rp(r.cost)}</dd>
-      <dt>Margin</dt><dd>${pct(r.margin)}</dd>
-      <dt>Index</dt><dd>${idx(r.index)}</dd>
-      <dt>Days of inventory</dt><dd>${r.doi}</dd>
+    <h3>${esc(r.name)}</h3>
+    <p class="sub"><span class="num">${r.sku_id}</span> · ${esc(r.category)} · ${tag(r.reason)}</p>
+    <dl class="facts">
+      <div><dt>Current</dt><dd>${rp(r.current)}</dd></div>
+      <div><dt>Proposed</dt><dd class="${cls(r.change_pct)}">${rp(r.proposed)}</dd></div>
+      <div><dt>Change</dt><dd class="${cls(r.change_pct)}">${spct(r.change_pct)}</dd></div>
+      <div><dt>Margin</dt><dd>${pct(r.margin)}</dd></div>
+      <div><dt>Index</dt><dd>${idx(r.index)}</dd></div>
+      <div><dt>GP impact, 30d</dt><dd class="${cls(r.gp_impact)}">${rpc(r.gp_impact)}</dd></div>
     </dl>
-    <h3>How this price was set</h3>
-    <ol class="steps">${steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>
-    <h3>Decision</h3>
-    <div class="actions">
-      <input id="actor" placeholder="Your name" value="${esc(actor)}">
-      <input id="note" placeholder="Note (optional)">
-      <button data-act="approve">Approve</button><button data-act="reject">Reject</button><button data-act="hold">Hold</button>
+    <h4>Price ladder</h4>${ladder(r)}
+    <h4>How the price was built</h4><ol class="steps">${steps(r).map((x) => `<li>${esc(x)}</li>`).join("")}</ol>
+    <h4>Fresh competitor prices</h4>
+    ${comps.length ? `<table class="complist"><tbody>${comps.map(([k, v]) => `<tr><td>${esc(k)}${k === r.ref_competitor ? " <span class=\"tag INDEX_MATCH\">reference</span>" : ""}</td>
+      <td class="n">${rp(v)}</td><td class="n">${idx(r.proposed / v)}</td></tr>`).join("")}</tbody></table>` : `<p class="sub">None usable.</p>`}
+    <h4>Decision</h4>
+    ${last ? `<p class="sub">Already ${esc(last.action)}d by ${esc(last.actor)} at ${new Date(last.created_at).toLocaleTimeString("en-GB", { timeStyle: "short" })}.</p>` : ""}
+    <div class="decide">
+      <input id="dActor" placeholder="Your name" value="${esc(store("mercury_actor") || "")}" aria-label="Your name">
+      <input id="dNote" placeholder="Note (optional)" aria-label="Note">
+      <span class="act"><button class="approve" data-d="approve">Approve</button><button class="reject" data-d="reject">Reject</button><button data-d="hold">Hold</button></span>
     </div>
-    <div class="msg" id="deskMsg"></div>`;
-  $("drawer").hidden = false;
-  $("detail").querySelectorAll("[data-act]").forEach((b) => (b.onclick = () => decide(r, b.dataset.act)));
+    <p class="msg" id="dMsg" role="status"></p>`;
+  $("detail").querySelectorAll("[data-d]").forEach((b) => (b.onclick = () => {
+    const name = $("dActor").value.trim().slice(0, 40);
+    if (name) { store("mercury_actor", name); $("actor").value = name; }
+    const err = decide(r, b.dataset.d, $("dNote").value.trim());
+    $("dMsg").innerHTML = err ? `<span class="err">${esc(err)}</span>` : `Saved: ${b.dataset.d} by ${esc(name)}.`;
+  }));
+  $("drawer").hidden = false; $("scrim").hidden = false;
+  $("closeDrawer").focus();
 }
 
-function decide(r, action) {
-  const actor = $("actor").value.trim().slice(0, 40), msg = $("deskMsg");
-  if (!actor) { msg.innerHTML = `<span class="err">Enter your name first.</span>`; return; }
-  store("hl_actor", actor);
-  S.decisions.unshift({ sku_id: r.sku_id, action, old_price: r.current, new_price: r.proposed,
-    note: $("note").value.trim().slice(0, 280), actor, snapshot_date: S.snap.as_of, created_at: new Date().toISOString() });
-  S.decisions = S.decisions.slice(0, 500);
-  if (store(DESK_KEY, JSON.stringify(S.decisions)) === null) {
-    msg.innerHTML = `<span class="err">Saved for this page only (browser storage is blocked).</span>`;
-  } else {
-    msg.textContent = `Saved: ${action} by ${actor}.`;
-  }
-  renderDesk();
+function closeDetail() {
+  if ($("drawer").hidden) return;
+  $("drawer").hidden = true; $("scrim").hidden = true;
+  S.lastFocus?.focus?.();
 }
 
-/* ---------- Tabs & init ---------- */
+/* ---------- tabs & init ---------- */
+const TABS = ["overview", "prices", "competitors", "margin", "desk"];
+const rendered = new Set();
 function show(tab) {
-  document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+  document.querySelectorAll("#tabs button").forEach((b) => (b.dataset.tab === tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("on", t.id === tab));
-  if (tab === "margin") renderMargin();
-  if (tab === "comp") renderComp();
-  if (tab === "desk") renderDesk();
+  if (!rendered.has(tab)) {
+    ({ overview: renderOverview, prices: renderPrices, competitors: renderCompetitors, margin: renderMargin, desk: renderDesk })[tab]();
+    rendered.add(tab);
+  }
   history.replaceState(null, "", "#" + tab);
 }
 
+function clearFilters() {
+  ["fSearch", "fCat", "fReason", "fDir"].forEach((id) => ($(id).value = ""));
+  S.page = 0; renderPrices();
+}
+
 async function init() {
+  Chart.defaults.font.family = '"Plex Sans", system-ui, sans-serif';
+  Chart.defaults.font.size = 12;
+  Chart.defaults.color = css("--ink-2");
+  Chart.defaults.borderColor = css("--rule");
+  Chart.defaults.animation = false;
   try {
-    const res = await fetch("data/snapshot.json", { cache: "no-store" });
+    const res = await fetch("data/snapshot.json", { cache: "no-cache" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     S.snap = await res.json();
   } catch (e) {
-    $("asof").textContent = `snapshot not available (${e.message})`;
+    $("meta").textContent = `Snapshot not available (${e.message}).`;
     return;
   }
   const s = S.snap;
-  $("asof").textContent = `as of ${s.as_of}`;
-  const cats = Object.keys(s.summary.categories);
+  s.skus.forEach((r) => S.byId.set(r.sku_id, r));
+  loadDecisions();
+  const gen = new Date(s.generated_at);
+  $("meta").textContent = `Snapshot ${fmtDate(s.as_of)} · generated ${gen.toLocaleTimeString("en-GB", { timeStyle: "short" })} · synthetic data`;
+  const cats = Object.keys(s.summary.categories).sort();
   $("fCat").innerHTML += cats.map((c) => `<option>${esc(c)}</option>`).join("");
-  $("fReason").innerHTML += REASONS.map((r) => `<option>${r}</option>`).join("");
-  $("mCat").innerHTML = `<option value="">(none)</option>` + cats.map((c) => `<option>${esc(c)}</option>`).join("");
+  $("fReason").innerHTML += REASONS.map(([k, l]) => `<option value="${k}">${l}</option>`).join("");
+  $("actor").value = store("mercury_actor") || "";
 
   ["fSearch", "fCat", "fReason", "fDir"].forEach((id) => $(id).addEventListener("input", () => { S.page = 0; renderPrices(); }));
-  $("mCat").onchange = renderMargin;
+  $("fClear").onclick = clearFilters;
   $("prev").onclick = () => { S.page = Math.max(0, S.page - 1); renderPrices(); };
   $("next").onclick = () => { S.page += 1; renderPrices(); };
-  $("closeDrawer").onclick = () => ($("drawer").hidden = true);
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("drawer").hidden = true; });
+  $("actor").addEventListener("change", () => { store("mercury_actor", $("actor").value.trim().slice(0, 40)); renderDesk(); });
+  $("closeDrawer").onclick = closeDetail;
+  $("scrim").onclick = closeDetail;
   document.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => show(b.dataset.tab)));
-  document.body.addEventListener("click", (e) => { const tr = e.target.closest("tr.click"); if (tr) openDetail(tr.dataset.sku); });
 
-  loadDecisions();
-  renderOverview();
-  renderPrices();
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeDetail();
+    if (e.key === "Enter" || e.key === " ") {
+      const th = e.target.closest?.("th[data-sort]");
+      const tr = e.target.closest?.("tr.click");
+      if (th) { e.preventDefault(); th.click(); } else if (tr && e.target === tr) { e.preventDefault(); openDetail(tr.dataset.sku, tr); }
+    }
+  });
+  document.body.addEventListener("click", (e) => {
+    if (e.target.closest("[data-clear]")) return clearFilters();
+    const act = e.target.closest(".act[data-sku] button");
+    if (act) {
+      const err = decide(S.byId.get(act.parentElement.dataset.sku), act.dataset.act);
+      if (err) { $("queueNote").textContent = err; $("actor").focus(); }
+      return;
+    }
+    const th = e.target.closest("th[data-sort]");
+    if (th) {
+      const k = th.dataset.sort;
+      S.sort = S.sort.key === k ? { key: k, dir: -S.sort.dir } : { key: k, dir: ["sku_id", "name", "category", "reason"].includes(k) ? 1 : -1 };
+      S.page = 0; return renderPrices();
+    }
+    const tr = e.target.closest("tr.click");
+    if (tr && !e.target.closest("#drawer")) openDetail(tr.dataset.sku, tr);
+  });
+
   const start = location.hash.slice(1);
-  show(["overview", "prices", "margin", "comp", "desk"].includes(start) ? start : "overview");
+  show(TABS.includes(start) ? start : "overview");
+  $("queueCount").textContent = int(queue().length);
 }
 
 init();

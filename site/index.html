@@ -3,75 +3,135 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Mercury · Pricing intelligence demo</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%223%22 fill=%22%232f5d8a%22/%3E%3C/svg%3E">
+  <title>Mercury · Pricing desk</title>
+  <meta name="description" content="Mercury: a rule-based grocery pricing engine with fail-safe data checks and an explainable price review desk. Synthetic data.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231f4e5f'/%3E%3Cpath d='M4 11V5l4 4 4-4v6' stroke='%23fffdf9' stroke-width='1.6' fill='none'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header class="top">
-    <div>
-      <h1>Mercury</h1>
-      <p class="sub">Pricing intelligence demo · <span id="asof">loading…</span> · all data is synthetic</p>
+  <header class="masthead">
+    <div class="wrap mast-row">
+      <div class="brand"><span class="wordmark">Mercury</span><span class="tagline">Pricing desk</span></div>
+      <p class="meta" id="meta">Loading snapshot…</p>
     </div>
-    <nav id="tabs">
-      <button data-tab="overview" class="on">Overview</button>
+    <nav class="wrap tabs" id="tabs" aria-label="Sections">
+      <button data-tab="overview" aria-current="page">Overview</button>
       <button data-tab="prices">Proposed prices</button>
+      <button data-tab="competitors">Competitors</button>
       <button data-tab="margin">Margin</button>
-      <button data-tab="comp">Vs competitors</button>
-      <button data-tab="desk">Desk</button>
+      <button data-tab="desk">Review desk <span class="count" id="queueCount"></span></button>
     </nav>
   </header>
 
-  <main>
+  <main class="wrap">
+    <!-- OVERVIEW -->
     <section id="overview" class="tab on">
-      <div class="kpis" id="kpis"></div>
-      <div class="grid2">
-        <div class="card"><h3>Why each price was set</h3><canvas id="chReasons" height="220"></canvas></div>
-        <div class="card"><h3>Reference competitor (cheapest valid price)</h3><canvas id="chRef" height="220"></canvas></div>
+      <p class="lead" id="lead"></p>
+      <dl class="strip" id="strip"></dl>
+
+      <div class="cols-2-1">
+        <figure class="panel">
+          <figcaption><h2>Gross-profit impact by category</h2><p>Proposed minus current price, times units sold in the last 30 days. Volume held constant.</p></figcaption>
+          <div class="chart-box tall"><canvas id="chImpact"></canvas></div>
+        </figure>
+        <figure class="panel">
+          <figcaption><h2>Size of the changes</h2><p>SKUs by proposed price change.</p></figcaption>
+          <div class="chart-box tall"><canvas id="chHist"></canvas></div>
+        </figure>
       </div>
-      <div class="card"><h3>By category</h3><div id="catTable"></div>
-        <p class="rules"><b>Rules · Definitions</b> Index = proposed price ÷ reference competitor price. Margin = (proposed − cost) ÷ proposed. Up/down compares proposed with the current shelf price.</p>
+
+      <div class="cols-2-1">
+        <section class="panel">
+          <h2>Why each price was set</h2>
+          <p class="sub">One reason per SKU. First rule that applies wins, left to right.</p>
+          <div class="stack" id="reasonBar"></div>
+          <ul class="legend" id="reasonLegend"></ul>
+        </section>
+        <section class="panel">
+          <h2>Data checks before pricing</h2>
+          <p class="sub">Blocking checks stop the run and keep yesterday's prices.</p>
+          <ul class="checks" id="checks"></ul>
+        </section>
       </div>
+
+      <section class="panel flush">
+        <h2 class="pad">By category</h2>
+        <div class="scroll" id="catTable"></div>
+      </section>
     </section>
 
+    <!-- PRICES -->
     <section id="prices" class="tab">
-      <div class="filters">
-        <input id="fSearch" placeholder="Search SKU id or name">
-        <select id="fCat"><option value="">All categories</option></select>
-        <select id="fReason"><option value="">All reasons</option></select>
-        <select id="fDir"><option value="">Up and down</option><option value="up">Price up</option><option value="down">Price down</option><option value="same">No change</option></select>
-        <span id="fCount" class="muted"></span>
+      <div class="toolbar">
+        <label class="field grow"><span>Search</span><input id="fSearch" type="search" placeholder="SKU id or product name"></label>
+        <label class="field"><span>Category</span><select id="fCat"><option value="">All</option></select></label>
+        <label class="field"><span>Reason</span><select id="fReason"><option value="">All</option></select></label>
+        <label class="field"><span>Direction</span><select id="fDir"><option value="">Up and down</option><option value="up">Price up</option><option value="down">Price down</option><option value="same">No change</option></select></label>
+        <button class="ghost" id="fClear" type="button">Clear</button>
       </div>
-      <div class="card flush"><div id="priceTable"></div></div>
-      <div class="pager"><button id="prev">← Prev</button><span id="page"></span><button id="next">Next →</button></div>
-      <p class="rules"><b>Rules · Definitions</b> Reason codes, first match wins: OVERRIDE → CAMPAIGN → NO_COMP_DATA → MARGIN_FLOOR → CLEARANCE → INDEX_MATCH. Click a row to see the full calculation and approve, reject or hold it.</p>
+      <p class="sub" id="fCount"></p>
+      <section class="panel flush"><div class="scroll" id="priceTable"></div></section>
+      <div class="pager"><button class="ghost" id="prev" type="button">← Previous</button><span id="page"></span><button class="ghost" id="next" type="button">Next →</button></div>
+      <p class="note">Click a row to see how its price was built. Column headers sort.</p>
     </section>
 
+    <!-- COMPETITORS -->
+    <section id="competitors" class="tab">
+      <p class="lead" id="compLead"></p>
+      <section class="panel flush">
+        <h2 class="pad">Head to head</h2>
+        <p class="sub pad-x">Our proposed price against each competitor's fresh price, on the SKUs both of us sell.</p>
+        <div class="scroll" id="h2hTable"></div>
+      </section>
+      <section class="panel flush">
+        <h2 class="pad">Price index by category and competitor</h2>
+        <p class="sub pad-x">Our proposed price ÷ their price. Below 1.00 we are cheaper.</p>
+        <div class="scroll" id="matrix"></div>
+      </section>
+      <section class="panel flush">
+        <h2 class="pad">Where we sit highest above the reference</h2>
+        <div class="scroll" id="topIndex"></div>
+      </section>
+    </section>
+
+    <!-- MARGIN -->
     <section id="margin" class="tab">
-      <div class="filters">
-        <label>Compare with category <select id="mCat"></select></label>
-      </div>
-      <div class="card"><h3>Daily gross margin, last 60 days</h3><canvas id="chMargin" height="110"></canvas></div>
-      <p class="rules"><b>Rules · Definitions</b> Gross margin = (revenue − cost of goods) ÷ revenue, from synthetic sales of SKUs with a valid cost.</p>
+      <figure class="panel">
+        <figcaption><h2>Revenue and gross margin, last 90 days</h2><p>Bars: daily revenue. Line: gross margin. Weekends and paydays lift volume.</p></figcaption>
+        <div class="chart-box wide"><canvas id="chMargin"></canvas></div>
+      </figure>
+      <section class="panel">
+        <h2>Gross margin by category</h2>
+        <p class="sub">Same scale across categories. Figure on the right is the 7-day average.</p>
+        <div class="multiples" id="multiples"></div>
+      </section>
     </section>
 
-    <section id="comp" class="tab">
-      <div class="grid2">
-        <div class="card"><h3>Average index by category</h3><canvas id="chIdxCat" height="220"></canvas></div>
-        <div class="card"><h3>How far proposed prices sit from competitors</h3><canvas id="chIdxDist" height="220"></canvas></div>
-      </div>
-      <div class="card flush"><h3 class="pad">Highest index (most expensive vs competitor)</h3><div id="compTable"></div></div>
-      <p class="rules"><b>Rules · Definitions</b> Competitor prices older than the age limit are dropped. Prices below 85% of our cost and extreme promos below median − k × IQR are ignored. Index above 1.00 usually means the margin floor won.</p>
-    </section>
-
+    <!-- DESK -->
     <section id="desk" class="tab">
-      <div class="card flush"><h3 class="pad">Decision log</h3><div id="deskTable"></div></div>
-      <p class="rules"><b>Rules · Definitions</b> Every approve, reject or hold is logged with who, when, old and new price. In this demo the log is saved in your browser only.</p>
+      <div class="toolbar">
+        <label class="field"><span>Reviewing as</span><input id="actor" placeholder="Your name" autocomplete="name"></label>
+        <p class="sub grow" id="queueNote"></p>
+      </div>
+      <section class="panel flush">
+        <h2 class="pad">Review queue</h2>
+        <p class="sub pad-x" id="queueSub"></p>
+        <div class="scroll" id="queueTable"></div>
+      </section>
+      <section class="panel flush">
+        <h2 class="pad">Decision log</h2>
+        <p class="sub pad-x">Who decided what, when, and at which price. In this public demo the log lives in your browser.</p>
+        <div class="scroll" id="logTable"></div>
+      </section>
     </section>
-
   </main>
 
-  <aside id="drawer" class="drawer" hidden>
+  <footer class="wrap foot">
+    <p>Mercury is a portfolio project. All data is synthetic. Rules are a generic design, not any company's.</p>
+  </footer>
+
+  <div class="scrim" id="scrim" hidden></div>
+  <aside class="drawer" id="drawer" hidden aria-label="SKU detail">
     <button class="close" id="closeDrawer" aria-label="Close">×</button>
     <div id="detail"></div>
   </aside>

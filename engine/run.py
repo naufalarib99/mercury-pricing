@@ -10,7 +10,7 @@ import json
 import os
 import sys
 from collections import defaultdict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
@@ -24,6 +24,7 @@ def price_all(raw, cfg, today):
     comp_cfg, clr = cfg["competitor"], cfg["clearance"]
 
     comps, below_cost = defaultdict(list), defaultdict(int)
+    fresh_by_comp = defaultdict(dict)  # sku -> {competitor: effective price} for head-to-head views
     for r in raw["competitor_price"]:
         sku_id, reg = r["sku_id"], to_int(r["regular"])
         if sku_id not in costs or not reg or reg <= 0:
@@ -32,14 +33,21 @@ def price_all(raw, cfg, today):
         if (promo or reg) < costs[sku_id] * comp_cfg["min_vs_cost"]:
             below_cost[sku_id] += 1  # loss leader or scrape error: not a price we should follow
             continue
-        comps[sku_id].append({"competitor": r["competitor"], "regular": reg, "promo": promo,
-                              "scraped_at": parse_date(r["scraped_at"])})
+        scraped = parse_date(r["scraped_at"])
+        comps[sku_id].append({"competitor": r["competitor"], "regular": reg, "promo": promo, "scraped_at": scraped})
+        if (today - scraped).days <= comp_cfg["max_age_days"]:
+            fresh_by_comp[sku_id][r["competitor"]] = promo or reg
     campaign = {}
     for r in raw["campaign"]:
         if parse_date(r["start"]) <= today <= parse_date(r["end"]):
             campaign.setdefault(r["sku_id"], to_int(r["campaign_price"]))
     override = {r["sku_id"]: to_int(r["price"]) for r in raw["override"] if to_int(r["price"])}
     doi = {r["sku_id"]: to_int(r["doi"]) or 0 for r in raw["stock"]}
+    since = (today - timedelta(days=cfg["desk"]["sales_window_days"])).isoformat()
+    qty = defaultdict(int)
+    for r in raw["sales"]:
+        if r["date"] >= since:
+            qty[r["sku_id"]] += to_int(r["qty"]) or 0
 
     records = []
     for sku_id, sku in skus.items():
@@ -74,24 +82,72 @@ def price_all(raw, cfg, today):
             "index": round(proposed / ref["price"], 4) if ref else None,
             "margin": round((proposed - cost) / proposed, 4) if proposed else None,
             "reason": reason, "doi": doi.get(sku_id, 0),
+            "qty_30d": qty[sku_id], "gp_impact": (proposed - current) * qty[sku_id],
+            "comps": fresh_by_comp.get(sku_id, {}),
             "trace": {
                 "competitors_seen": len(comps.get(sku_id, [])) + below_cost[sku_id],
                 "dropped_below_cost": below_cost[sku_id],
                 "used": ref["used"] if ref else 0,
                 "dropped_stale": ref["dropped_stale"] if ref else len(comps.get(sku_id, [])),
                 "dropped_outlier": ref["dropped_outlier"] if ref else 0,
-                "index_target": cat_cfg["index_target"],
-                "min_margin": cat_cfg["min_margin"],
                 "overstock": overstock,
                 "bound": bound,
                 "raw_target": round(raw_target, 2) if raw_target else None,
             },
         })
+    issues.update({
+        "competitor_rows": len(raw["competitor_price"]),
+        "competitor_rows_below_cost": sum(below_cost.values()),
+        "competitor_rows_stale": sum(1 for v in comps.values() for p in v
+                                     if (today - p["scraped_at"]).days > comp_cfg["max_age_days"]),
+        "skus_without_fresh_competitor": sum(1 for r in records if r["ref_price"] is None),
+    })
     return records, issues
 
 
-def summarize(records, sales, costs_known):
-    by_cat = defaultdict(lambda: {"skus": 0, "up": 0, "down": 0, "same": 0, "idx": [], "margin": []})
+CHANGE_BUCKETS = [(-1e9, -0.20, "< -20%"), (-0.20, -0.10, "-20 to -10%"), (-0.10, -0.05, "-10 to -5%"),
+                  (-0.05, -0.005, "-5 to 0%"), (-0.005, 0.005, "No change"), (0.005, 0.05, "0 to 5%"),
+                  (0.05, 0.10, "5 to 10%"), (0.10, 0.20, "10 to 20%"), (0.20, 1e9, "> 20%")]
+
+
+def head_to_head(records):
+    """For each competitor: how our proposed prices compare on the SKUs both of us sell."""
+    h2h = defaultdict(lambda: {"skus": 0, "cheaper": 0, "same": 0, "pricier": 0, "idx": []})
+    matrix = defaultdict(lambda: defaultdict(list))
+    for r in records:
+        for comp, price in r["comps"].items():
+            i = r["proposed"] / price
+            h = h2h[comp]
+            h["skus"] += 1
+            h["cheaper" if i < 0.995 else "same" if i <= 1.005 else "pricier"] += 1
+            h["idx"].append(i)
+            matrix[r["category"]][comp].append(i)
+    avg = lambda v: round(sum(v) / len(v), 4) if v else None
+    return ({c: {**{k: v for k, v in h.items() if k != "idx"}, "avg_index": avg(h["idx"])} for c, h in sorted(h2h.items())},
+            {cat: {c: avg(v) for c, v in sorted(row.items())} for cat, row in sorted(matrix.items())})
+
+
+def data_health(issues, cfg, n_skus):
+    c = cfg["checks"]
+    rows = [
+        ("Priceable SKUs", issues["priceable_skus"], f">= {c['min_skus']:,}", issues["priceable_skus"] >= c["min_skus"]),
+        ("SKUs without valid cost", issues["skus_without_cost"], f"<= {c['max_missing_cost_ratio']:.0%} of SKUs",
+         issues["skus_without_cost"] <= c["max_missing_cost_ratio"] * (n_skus + issues["skus_without_cost"])),
+        ("Duplicate SKU rows", issues["duplicate_sku_rows"], f"<= {c['max_duplicate_ratio']:.0%} of rows", True),
+    ]
+    out = [{"check": a, "value": b, "limit": l, "ok": ok, "blocking": True} for a, b, l, ok in rows]
+    out += [{"check": a, "value": b, "limit": l, "ok": True, "blocking": False} for a, b, l in [
+        ("Competitor prices older than limit", issues["competitor_rows_stale"], "dropped"),
+        ("Competitor prices below min vs cost", issues["competitor_rows_below_cost"], "dropped"),
+        ("SKUs with no fresh competitor price", issues["skus_without_fresh_competitor"], "current price kept"),
+    ]]
+    return out
+
+
+def summarize(records, sales, costs_known, cfg, issues):
+    review = cfg["desk"]["review_change"]
+    by_cat = defaultdict(lambda: {"skus": 0, "up": 0, "down": 0, "same": 0, "idx": [], "margin": [],
+                                  "gp_impact": 0, "review": 0})
     reasons, ref_comp = defaultdict(int), defaultdict(int)
     for r in records:
         c = by_cat[r["category"]]
@@ -100,12 +156,15 @@ def summarize(records, sales, costs_known):
         if r["index"] is not None:
             c["idx"].append(r["index"])
         c["margin"].append(r["margin"])
+        c["gp_impact"] += r["gp_impact"]
+        c["review"] += abs(r["change_pct"] or 0) >= review
         reasons[r["reason"]] += 1
         if r["ref_competitor"]:
             ref_comp[r["ref_competitor"]] += 1
     cats = {k: {"skus": v["skus"], "up": v["up"], "down": v["down"], "same": v["same"],
                 "avg_index": round(sum(v["idx"]) / len(v["idx"]), 4) if v["idx"] else None,
-                "avg_margin": round(sum(v["margin"]) / len(v["margin"]), 4)}
+                "avg_margin": round(sum(v["margin"]) / len(v["margin"]), 4),
+                "gp_impact": v["gp_impact"], "review": v["review"]}
             for k, v in sorted(by_cat.items())}
 
     cat_of = {r["sku_id"]: r["category"] for r in records}
@@ -126,7 +185,12 @@ def summarize(records, sales, costs_known):
     margin_daily_cat = [{"date": d, "category": c, "revenue": v[0],
                          "margin": round((v[0] - v[1]) / v[0], 4) if v[0] else None}
                         for (d, c), v in sorted(daily_cat.items())]
+    hist = [{"bucket": label, "skus": sum(1 for r in records if lo <= (r["change_pct"] or 0) < hi)}
+            for lo, hi, label in CHANGE_BUCKETS]
+    h2h, matrix = head_to_head(records)
     return {"categories": cats, "reasons": dict(reasons), "ref_competitors": dict(ref_comp),
+            "change_histogram": hist, "head_to_head": h2h, "index_matrix": matrix,
+            "data_health": data_health(issues, cfg, len(records)),
             "margin_daily": margin_daily, "margin_daily_category": margin_daily_cat}
 
 
@@ -153,7 +217,7 @@ def run(raw_dir, out_path, config_path, today):
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "config": cfg,
         "data_quality": issues,
-        "summary": summarize(records, raw["sales"], {r["sku_id"] for r in records}),
+        "summary": summarize(records, raw["sales"], {r["sku_id"] for r in records}, cfg, issues),
         "skus": records,
     }
     write_atomic(out_path, snapshot)

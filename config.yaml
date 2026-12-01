@@ -11,16 +11,26 @@ clearance:
   index_discount: 0.05   # lower target index by this when overstocked
 
 categories:              # index_target = our price / reference competitor price
-  Dairy:         {index_target: 0.99, min_margin: 0.08}
-  Beverages:     {index_target: 0.98, min_margin: 0.10}
-  Snacks:        {index_target: 1.00, min_margin: 0.15}
-  Household:     {index_target: 0.98, min_margin: 0.12}
-  Personal Care: {index_target: 1.00, min_margin: 0.18}
-  Staples:       {index_target: 0.97, min_margin: 0.05}
-  Frozen:        {index_target: 1.00, min_margin: 0.20}
-  Baby:          {index_target: 0.99, min_margin: 0.12}
+  Dairy:          {index_target: 0.99, min_margin: 0.08}
+  Beverages:      {index_target: 0.98, min_margin: 0.10}
+  Snacks:         {index_target: 1.00, min_margin: 0.15}
+  Household:      {index_target: 0.98, min_margin: 0.12}
+  Personal Care:  {index_target: 1.00, min_margin: 0.18}
+  Staples:        {index_target: 0.97, min_margin: 0.05}
+  Frozen:         {index_target: 1.00, min_margin: 0.20}
+  Baby:           {index_target: 0.99, min_margin: 0.12}
+  Fresh Produce:  {index_target: 0.98, min_margin: 0.15}
+  Meat & Seafood: {index_target: 0.99, min_margin: 0.12}
+  Bakery:         {index_target: 1.00, min_margin: 0.20}
+  Condiments:     {index_target: 1.00, min_margin: 0.16}
+  Breakfast:      {index_target: 0.99, min_margin: 0.14}
+  Pet Care:       {index_target: 1.00, min_margin: 0.15}
 
 checks:
-  min_skus: 500               # abort if fewer valid SKUs than this
+  min_skus: 2000                # abort if fewer valid SKUs than this
   max_missing_cost_ratio: 0.05  # abort if more SKUs than this lack a valid cost
   max_duplicate_ratio: 0.02     # abort if more duplicate sku_id rows than this
+
+desk:
+  review_change: 0.15    # price changes of 15% or more go to the approval queue
+  sales_window_days: 30  # window for volume and GP impact

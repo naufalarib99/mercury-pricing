@@ -1,10 +1,6 @@
-"""The four core pricing functions. Write these yourself.
-
-Each function has a precise contract below and tests in tests/test_core.py.
-Run `pytest tests/test_core.py -q` until everything passes.
-Everything else in the engine (loading, data checks, output) is already done.
-"""
-from datetime import date
+"""The four core pricing functions. Contracts are in the docstrings; tests in tests/test_core.py."""
+import math
+import statistics
 
 # Reason codes, in priority order (first match wins).
 OVERRIDE = "OVERRIDE"
@@ -31,7 +27,21 @@ def reference_price(prices, today, max_age_days, outlier_k, min_for_outlier):
         {"competitor": str, "price": int, "used": int,
          "dropped_stale": int, "dropped_outlier": int}
     """
-    raise NotImplementedError("TODO: write reference_price")
+    fresh = [p for p in prices if (today - p["scraped_at"]).days <= max_age_days]
+    if not fresh:
+        return None
+
+    def effective(p):
+        return p["promo"] if p["promo"] else p["regular"]
+
+    kept = fresh
+    if len(fresh) >= min_for_outlier:
+        q1, median, q3 = statistics.quantiles([effective(p) for p in fresh], n=4, method="inclusive")
+        low = median - outlier_k * (q3 - q1)
+        kept = [p for p in fresh if effective(p) >= low]
+    best = min(kept, key=lambda p: (effective(p), p["competitor"]))
+    return {"competitor": best["competitor"], "price": effective(best), "used": len(kept),
+            "dropped_stale": len(prices) - len(fresh), "dropped_outlier": len(fresh) - len(kept)}
 
 
 def target_price(ref_price, cost, index_target, min_margin, overstock, clearance_discount):
@@ -43,7 +53,10 @@ def target_price(ref_price, cost, index_target, min_margin, overstock, clearance
     Returns (price, bound): (floor, "MARGIN_FLOOR") if target < floor,
     else (target, "INDEX").
     """
-    raise NotImplementedError("TODO: write target_price")
+    index = index_target - clearance_discount if overstock else index_target
+    target = ref_price * index
+    floor = cost / (1 - min_margin)
+    return (floor, MARGIN_FLOOR) if target < floor else (target, "INDEX")
 
 
 def psych_round(price):
@@ -53,7 +66,8 @@ def psych_round(price):
     price <= 9990 -> smallest int >= price ending in 90    (4520 -> 4590, 450 -> 490)
     Never returns less than price. Works with float input (12340.5 -> 12900).
     """
-    raise NotImplementedError("TODO: write psych_round")
+    step, ending = (1000, 900) if price > 9990 else (100, 90)
+    return int(math.ceil((price - ending) / step) * step + ending)
 
 
 def reason_code(has_override, has_campaign, has_reference, bound, overstock):
@@ -61,4 +75,14 @@ def reason_code(has_override, has_campaign, has_reference, bound, overstock):
     OVERRIDE -> CAMPAIGN -> NO_COMP_DATA (no reference) -> MARGIN_FLOOR (bound)
     -> CLEARANCE (overstock) -> INDEX_MATCH.
     """
-    raise NotImplementedError("TODO: write reason_code")
+    if has_override:
+        return OVERRIDE
+    if has_campaign:
+        return CAMPAIGN
+    if not has_reference:
+        return NO_COMP_DATA
+    if bound == MARGIN_FLOOR:
+        return MARGIN_FLOOR
+    if overstock:
+        return CLEARANCE
+    return INDEX_MATCH

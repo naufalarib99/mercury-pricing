@@ -47,6 +47,19 @@ function table(cols, rows, { click = false, sortable = false, empty = "No rows."
   return `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
+const money = (n) => (n == null ? "–" : (n < 0 ? "−" : "") + rpc(Math.abs(n)).replace(/^[+−]/, ""));
+const loadJSON = (() => {
+  const cache = {};
+  return (f) => (cache[f] ??= fetch("data/" + f, { cache: "no-cache" }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); }));
+})();
+function download(name, header, rows) {
+  const q = (v) => { const t = String(v ?? ""); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([[header, ...rows].map((r) => r.map(q).join(",")).join("\n")], { type: "text/csv" }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
 const charts = {};
 function chart(id, cfg) {
   charts[id]?.destroy();
@@ -72,7 +85,8 @@ function renderOverview() {
   $("lead").innerHTML = `On ${fmtDate(s.as_of)} Mercury proposes <b class="up">${int(up)} price increases</b> and
     <b class="down">${int(down)} decreases</b> across ${int(rows.length)} SKUs. At the last 30 days' volume that is
     <b>${rpc(gp)}</b> of gross profit. ${int(m.reasons.MARGIN_FLOOR || 0)} SKUs are held at their margin floor, and
-    <b>${int(q)}</b> changes of ${pct(s.config.desk.review_change, 0)} or more are waiting for review.`;
+    <b>${int(q)}</b> changes of ${pct(s.config.desk.review_change, 0)} or more are waiting for review.
+    ${int(m.alerts.length)} alerts need a look today, ${int(m.alerts.filter((a) => a.severity === "high").length)} of them high.`;
 
   $("strip").innerHTML = [
     ["SKUs priced", int(rows.length), ""],
@@ -306,6 +320,8 @@ function openDetail(id, opener) {
   S.lastFocus = opener || document.activeElement;
   const comps = Object.entries(r.comps).sort((a, b) => a[1] - b[1]);
   const last = S.decisions.find((d) => d.sku_id === r.sku_id && d.snapshot_date === S.snap.as_of);
+  const skuAlerts = S.snap.summary.alerts.filter((a) => a.sku_id === r.sku_id);
+  const skuEps = S.snap.summary.episodes.filter((e) => e.sku_id === r.sku_id);
   $("detail").innerHTML = `
     <h3>${esc(r.name)}</h3>
     <p class="sub"><span class="num">${r.sku_id}</span> · ${esc(r.category)} · ${tag(r.reason)}</p>
@@ -318,6 +334,18 @@ function openDetail(id, opener) {
       <div><dt>GP impact, 30d</dt><dd class="${cls(r.gp_impact)}">${rpc(r.gp_impact)}</dd></div>
     </dl>
     <h4>Price ladder</h4>${ladder(r)}
+    <h4>Recent performance</h4>
+    <dl class="facts">
+      <div><dt>Margin, last 7 days</dt><dd>${pct(r.margin_7d)}</dd></div>
+      <div><dt>4 weeks before</dt><dd>${pct(r.margin_prev)}</dd></div>
+      <div><dt>Units, 30 days</dt><dd>${int(r.qty_30d)}</dd></div>
+      <div><dt>On hand</dt><dd>${int(r.on_hand)}</dd></div>
+      <div><dt>Days of cover</dt><dd>${int(r.doi)}</dd></div>
+      <div><dt>Revenue, 7 days</dt><dd>${money(r.revenue_7d)}</dd></div>
+    </dl>
+    <div id="dWeekly"></div>
+    ${skuAlerts.length ? `<h4>Alerts</h4><ul class="steps">${skuAlerts.map((a) => `<li><span class="sev ${a.severity}">${a.severity}</span> ${esc(a.type)}: ${esc(a.detail)}</li>`).join("")}</ul>` : ""}
+    ${skuEps.length ? `<h4>Past price tests</h4><ul class="steps">${skuEps.map((e) => `<li>${esc(e.type)} from ${e.start}: ${rp(e.old_price)} → ${rp(e.new_price)} (${spct(e.price_change)}), units ${spct(e.uplift)}, GP/day ${money(e.gp_change_day)}. ${esc(e.verdict)}.</li>`).join("")}</ul>` : ""}
     <h4>How the price was built</h4><ol class="steps">${steps(r).map((x) => `<li>${esc(x)}</li>`).join("")}</ol>
     <h4>Fresh competitor prices</h4>
     ${comps.length ? `<table class="complist"><tbody>${comps.map(([k, v]) => `<tr><td>${esc(k)}${k === r.ref_competitor ? " <span class=\"tag INDEX_MATCH\">reference</span>" : ""}</td>
@@ -338,6 +366,15 @@ function openDetail(id, opener) {
   }));
   $("drawer").hidden = false; $("scrim").hidden = false;
   $("closeDrawer").focus();
+  loadJSON("sales_weekly.json").then((w) => {
+    const arr = w.skus[r.sku_id];
+    if (!arr || $("drawer").hidden) return;
+    const n = w.weeks.length, units = Array.from({ length: n }, (_, i) => arr[3 * i + 2]);
+    const max = Math.max(...units, 1), W = 452, H = 56, bw = W / n;
+    $("dWeekly").innerHTML = `<p class="sub">Units per week, ${n} weeks (first and last weeks are partial)</p>
+      <svg class="mini" viewBox="0 0 ${W} ${H}" role="img" aria-label="Weekly units sold">${units.map((u, i) =>
+        `<rect x="${(i * bw + 2).toFixed(1)}" y="${(H - (u / max) * (H - 4)).toFixed(1)}" width="${(bw - 4).toFixed(1)}" height="${((u / max) * (H - 4)).toFixed(1)}" fill="${css("--rule-2")}"><title>${w.weeks[i].start}: ${u} units</title></rect>`).join("")}</svg>`;
+  }).catch(() => {});
 }
 
 function closeDetail() {
@@ -346,14 +383,220 @@ function closeDetail() {
   S.lastFocus?.focus?.();
 }
 
+/* ---------- alerts ---------- */
+function alertRows() {
+  const t = $("aType").value, sv = $("aSev").value;
+  return S.snap.summary.alerts.filter((a) => (!t || a.type === t) && (!sv || a.severity === sv));
+}
+
+function renderAlerts() {
+  const all = S.snap.summary.alerts, by = {};
+  all.forEach((a) => (by[a.type] = (by[a.type] || 0) + 1));
+  $("alertLead").innerHTML = `${int(all.length)} things to check today: ` + Object.entries(by).sort((a, b) => b[1] - a[1])
+    .map(([t, n]) => `<b>${int(n)}</b> ${esc(t.toLowerCase())}`).join(", ") + ".";
+  const rows = alertRows();
+  $("alertTable").innerHTML = table(
+    [{ t: "Severity" }, { t: "Alert" }, { t: "SKU" }, { t: "Product" }, { t: "Category" }, { t: "What we see" }],
+    rows.map((a) => { const r = S.byId.get(a.sku_id); return { sku: a.sku_id, cells: [{ html: `<span class="sev ${a.severity}">${a.severity}</span>` }, a.type,
+      { html: `<span class="id num">${a.sku_id}</span>` }, { html: esc(r?.name), cls: "prod" }, r?.category, { html: esc(a.detail), cls: "wrap" }] }; }),
+    { click: true, empty: "No alerts match these filters." });
+}
+
+/* ---------- margin pivot ---------- */
+const PV = { data: null, open: new Set(), cat: {}, sub: {}, skusOf: {} };
+const PV_METRICS = { rev: "Revenue", gp: "Gross profit", mgn: "Margin %", units: "Units" };
+
+function pvValue(arr, w, metric) {
+  const rev = arr[3 * w], cogs = arr[3 * w + 1], units = arr[3 * w + 2];
+  return metric === "rev" ? rev : metric === "gp" ? rev - cogs : metric === "units" ? units : rev ? (rev - cogs) / rev : null;
+}
+function pvTotal(arr, n) {
+  const t = [0, 0, 0];
+  for (let w = 0; w < n; w++) { t[0] += arr[3 * w]; t[1] += arr[3 * w + 1]; t[2] += arr[3 * w + 2]; }
+  return t;
+}
+const pvFmt = (metric, v) => (v == null ? "–" : metric === "mgn" ? pct(v) : metric === "units" ? int(v) : money(v));
+function pvDelta(metric, v, prev) {
+  if (v == null || prev == null) return "";
+  if (metric === "mgn") { const d = (v - prev) * 100; return `<em class="${cls(d)}">${sign(d)}${Math.abs(d).toFixed(1)} pt</em>`; }
+  if (!prev) return "";
+  const d = v / prev - 1;
+  return `<em class="${cls(d)}">${spct(d)}</em>`;
+}
+
+async function renderMarginPivot() {
+  if (!PV.data) {
+    try { PV.data = await loadJSON("sales_weekly.json"); } catch (e) { $("pivot").innerHTML = `<p class="empty">Weekly sales not available (${esc(e.message)}).</p>`; return; }
+    const n = PV.data.weeks.length;
+    const add = (map, k, arr) => { const t = (map[k] ??= new Array(3 * n).fill(0)); arr.forEach((v, i) => (t[i] += v)); };
+    for (const [id, arr] of Object.entries(PV.data.skus)) {
+      const r = S.byId.get(id);
+      if (!r) continue;
+      const sk = r.category + "|" + r.subcategory;
+      add(PV.cat, r.category, arr); add(PV.sub, sk, arr);
+      (PV.skusOf[sk] ??= []).push(id);
+    }
+  }
+  const weeks = PV.data.weeks, n = weeks.length, metric = $("pvMetric").value, second = $("pvSecond").value, cmp = $("pvCompare").value;
+  const cell = (arr, w) => {
+    const v = pvValue(arr, w, metric);
+    return `${pvFmt(metric, v)}${second && second !== metric ? `<small>${pvFmt(second, pvValue(arr, w, second))}</small>` : ""}${cmp && w > 0 ? pvDelta(metric, v, pvValue(arr, w - 1, metric)) : ""}`;
+  };
+  const totalCell = (arr) => { const t = pvTotal(arr, n); return `<b>${pvFmt(metric, pvValue(t, 0, metric))}</b>${second && second !== metric ? `<small>${pvFmt(second, pvValue(t, 0, second))}</small>` : ""}`; };
+  const sortKey = (arr) => { const t = pvTotal(arr, n); return pvValue(t, 0, metric === "mgn" ? "rev" : metric) ?? 0; };
+  const head = `<tr><th scope="col">Category / product type / SKU</th>${weeks.map((w) => `<th class="n wk" scope="col" title="${w.start} to ${w.end}, ${w.days} days with data">${new Date(w.start + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" })}${w.days < 7 ? "*" : ""}</th>`).join("")}<th class="n" scope="col">Total</th></tr>`;
+  const rows = [];
+  for (const cat of Object.keys(PV.cat).sort((a, b) => sortKey(PV.cat[b]) - sortKey(PV.cat[a]))) {
+    const ck = "c:" + cat, open = PV.open.has(ck);
+    rows.push(`<tr class="l0"><td><button class="tw" data-key="${esc(ck)}" aria-expanded="${open}">${esc(cat)}</button></td>${weeks.map((_, w) => `<td class="n">${cell(PV.cat[cat], w)}</td>`).join("")}<td class="n">${totalCell(PV.cat[cat])}</td></tr>`);
+    if (!open) continue;
+    const subs = Object.keys(PV.sub).filter((k) => k.startsWith(cat + "|")).sort((a, b) => sortKey(PV.sub[b]) - sortKey(PV.sub[a]));
+    for (const sk of subs) {
+      const key = "s:" + sk, so = PV.open.has(key), ids = PV.skusOf[sk];
+      rows.push(`<tr class="l1"><td><button class="tw" data-key="${esc(key)}" aria-expanded="${so}">${esc(sk.split("|")[1])} <span class="muted">· ${ids.length} SKUs</span></button></td>${weeks.map((_, w) => `<td class="n">${cell(PV.sub[sk], w)}</td>`).join("")}<td class="n">${totalCell(PV.sub[sk])}</td></tr>`);
+      if (!so) continue;
+      const top = [...ids].sort((a, b) => sortKey(PV.data.skus[b]) - sortKey(PV.data.skus[a])).slice(0, 25);
+      for (const id of top) rows.push(`<tr class="l2 click" tabindex="0" data-sku="${id}"><td title="${esc(S.byId.get(id).name)}">${esc(S.byId.get(id).name)}</td>${weeks.map((_, w) => `<td class="n">${cell(PV.data.skus[id], w)}</td>`).join("")}<td class="n">${totalCell(PV.data.skus[id])}</td></tr>`);
+      if (ids.length > 25) rows.push(`<tr class="l2"><td colspan="${n + 2}" class="muted">Top 25 of ${ids.length} SKUs by ${PV_METRICS[metric === "mgn" ? "rev" : metric].toLowerCase()}. Search the rest in Proposed prices.</td></tr>`);
+    }
+  }
+  $("pivot").innerHTML = `<table><thead>${head}</thead><tbody>${rows.join("")}</tbody></table>`;
+}
+
+/* ---------- price tests (episodes) ---------- */
+const VERDICTS = ["Volume and GP up", "GP up, little volume change", "Volume up, GP down", "No lift, GP down"];
+function episodeRows() {
+  const t = $("eType").value, v = $("eVerdict").value;
+  return S.snap.summary.episodes.filter((e) => (!t || e.type === t) && (!v || e.verdict === v));
+}
+
+function renderResults() {
+  const eps = S.snap.summary.episodes;
+  const up = eps.filter((e) => e.gp_change_day > 0), burn = eps.filter((e) => e.verdict === "Volume up, GP down");
+  const promos = eps.filter((e) => e.type === "promo");
+  const med = (a) => { const b = [...a].sort((x, y) => x - y); return b.length ? b[Math.floor(b.length / 2)] : null; };
+  $("resLead").innerHTML = `Of ${int(eps.length)} past promos and price changes, <b class="down">${int(up.length)} raised gross profit</b>.
+    <b class="up">${int(burn.length)}</b> lifted volume but gave away more margin than they won back. The typical promo lifted units by
+    <b>${spct(med(promos.map((e) => e.uplift)))}</b> for a price cut of ${spct(med(promos.map((e) => e.price_change)))}.`;
+  $("resStrip").innerHTML = [
+    ["Episodes measured", int(eps.length), ""],
+    ["Raised GP", int(up.length), pct(up.length / eps.length, 0)],
+    ["Volume up, GP down", int(burn.length), pct(burn.length / eps.length, 0)],
+    ["Median promo uplift", spct(med(promos.map((e) => e.uplift))), "units per day"],
+    ["Net GP per day", money(eps.reduce((a, e) => a + e.gp_change_day, 0)), "all episodes"],
+  ].map(([t, v, n]) => `<div><dt>${t}</dt><dd>${v}${n ? `<small>${n}</small>` : ""}</dd></div>`).join("");
+
+  chart("chEpisodes", {
+    type: "scatter",
+    data: { datasets: [{ data: eps.map((e) => ({ x: e.price_change * 100, y: e.uplift * 100, e })),
+      pointBackgroundColor: eps.map((e) => (e.gp_change_day > 0 ? css("--down") : css("--up"))), pointRadius: 3.5, pointHoverRadius: 6 }] },
+    options: { maintainAspectRatio: false, plugins: { legend: { display: false },
+      tooltip: { callbacks: { label: (c) => { const e = c.raw.e; return `${e.sku_id} ${e.type}: price ${spct(e.price_change)}, units ${spct(e.uplift)}, GP/day ${money(e.gp_change_day)}`; } } } },
+      onClick: (_, els) => { if (els[0]) openDetail(eps[els[0].index].sku_id); },
+      scales: { x: { title: { display: true, text: "Price change, %" }, grid: { color: (c) => (c.tick.value === 0 ? css("--ink-2") : css("--rule")) } },
+        y: { title: { display: true, text: "Units per day vs baseline, %" }, grid: { color: (c) => (c.tick.value === 0 ? css("--ink-2") : css("--rule")) } } } },
+  });
+
+  const types = ["promo", "price change"];
+  $("verdictTable").innerHTML = table([{ t: "Verdict" }, ...types.map((t) => ({ t: t === "promo" ? "Promos" : "Price changes", n: 1 }))],
+    VERDICTS.map((v) => ({ cells: [{ html: `<span class="verdict"><i style="background:${v.includes("GP up") ? css("--down") : css("--up")}"></i>${esc(v)}</span>` },
+      ...types.map((t) => int(eps.filter((e) => e.type === t && e.verdict === v).length))] })));
+  renderEpisodeTable();
+}
+
+let showAllEpisodes = false;
+function renderEpisodeTable() {
+  const all = episodeRows(), rows = showAllEpisodes ? all : all.slice(0, 50);
+  $("episodeTable").innerHTML = table(
+    [{ t: "SKU" }, { t: "Product" }, { t: "Type" }, { t: "Start" }, { t: "Days", n: 1 }, { t: "Price", n: 1 }, { t: "Change", n: 1 },
+      { t: "Units/day before → during", n: 1 }, { t: "Uplift", n: 1 }, { t: "GP/day change", n: 1 }, { t: "Verdict" }],
+    rows.map((e) => ({ sku: e.sku_id, cells: [{ html: `<span class="id num">${e.sku_id}</span>` }, { html: esc(S.byId.get(e.sku_id)?.name), cls: "prod" }, e.type, e.start,
+      int(e.days), `${rp(e.old_price)} → ${rp(e.new_price)}`, { html: `<span class="${cls(e.price_change)}">${spct(e.price_change)}</span>` },
+      `${e.units_before.toFixed(1)} → ${e.units_during.toFixed(1)}`, { html: `<span class="${cls(e.uplift)}">${spct(e.uplift)}</span>` },
+      { html: `<span class="${e.gp_change_day > 0 ? "down" : "up"}">${money(e.gp_change_day)}</span>` }, e.verdict] })),
+    { click: true, empty: "No episodes match these filters." }) +
+    (all.length > 50 ? `<p class="pad-x sub" style="padding-top:12px">${showAllEpisodes ? `All ${int(all.length)} shown.` : `Showing the 50 that cost the most gross profit of ${int(all.length)}.`}
+      <button class="ghost sm" id="epToggle" type="button">${showAllEpisodes ? "Show 50" : "Show all"}</button></p>` : "");
+  const t = $("epToggle"); if (t) t.onclick = () => { showAllEpisodes = !showAllEpisodes; renderEpisodeTable(); };
+}
+
+/* ---------- customers & A/B ---------- */
+function fnv(str) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;  // spread the bits
+  return (h >>> 0) / 4294967296;
+}
+
+function renderCustomers() {
+  const p = S.snap.summary.personas, rc = S.snap.summary.customer_reconciliation;
+  const list = Object.entries(p), total = list.reduce((a, [, v]) => a + v.customers, 0);
+  const topGmv = [...list].sort((a, b) => b[1].gmv_share - a[1].gmv_share)[0];
+  const mostSens = [...list].sort((a, b) => b[1].price_sensitivity - a[1].price_sensitivity)[0];
+  $("custLead").innerHTML = `${int(total)} customers in ${list.length} personas. <b>${esc(topGmv[0])}</b> shoppers are
+    ${pct(topGmv[1].customers / total, 0)} of customers but <b>${pct(topGmv[1].gmv_share, 0)} of GMV</b>. <b>${esc(mostSens[0])}s</b> react most to price
+    (sensitivity ${mostSens[1].price_sensitivity.toFixed(2)}), so they are the natural group for price tests.`;
+  $("recon").innerHTML = `Customer GMV ${money(rc.customer_gmv)} reconciles to sales revenue ${money(rc.sales_revenue)}: difference <b>${rp(rc.difference)}</b>.`;
+  $("personaTable").innerHTML = table(
+    [{ t: "Persona" }, { t: "Customers", n: 1 }, { t: "Share of GMV", n: 1 }, { t: "Orders / 90d", n: 1 }, { t: "Avg basket", n: 1 }, { t: "Price sensitivity", n: 1 }],
+    list.map(([k, v]) => ({ cells: [k, int(v.customers),
+      { html: `${pct(v.gmv_share, 0)}<span class="bar" style="background:${css("--accent")};width:${v.gmv_share * 120}px"></span>` },
+      v.orders_per_customer.toFixed(1), rp(v.avg_basket),
+      { html: `${v.price_sensitivity.toFixed(2)}<span class="bar up" style="width:${v.price_sensitivity * 60}px"></span>` }] })));
+  chart("chPersona", {
+    type: "bubble",
+    data: { datasets: list.map(([k, v], i) => ({ label: k, data: [{ x: v.price_sensitivity, y: v.avg_basket / 1000, r: Math.sqrt(v.customers) / 4 }],
+      backgroundColor: [css("--accent"), css("--up"), css("--down"), css("--warn"), css("--ink-2")][i % 5] + "b3" })) },
+    options: { maintainAspectRatio: false, plugins: { legend: { position: "bottom", labels: { boxWidth: 10 } },
+      tooltip: { callbacks: { label: (c) => `${c.dataset.label}: basket Rp${int(c.raw.y * 1000)}, sensitivity ${c.raw.x.toFixed(2)}` } } },
+      scales: { x: { min: 0, max: 1, title: { display: true, text: "Price sensitivity (0 to 1)" } }, y: { title: { display: true, text: "Avg basket, Rp thousand" }, beginAtZero: true } } },
+  });
+  if (!$("abPersonas").children.length) {
+    $("abPersonas").innerHTML = list.map(([k]) => `<label><input type="checkbox" value="${esc(k)}" checked> ${esc(k)}</label>`).join("");
+  }
+}
+
+let abResult = null;
+async function buildGroups(e) {
+  e.preventDefault();
+  const out = $("abOut");
+  const name = $("abName").value.trim();
+  const picked = new Set([...$("abPersonas").querySelectorAll("input:checked")].map((i) => i.value));
+  const lo = Number($("abSensMin").value), hi = Number($("abSensMax").value), recent = Number($("abRecent").value), shareB = Number($("abShare").value);
+  if (!name) { out.innerHTML = `<p class="err">Give the test a name.</p>`; return; }
+  if (!picked.size) { out.innerHTML = `<p class="err">Pick at least one persona.</p>`; return; }
+  if (!(lo <= hi)) { out.innerHTML = `<p class="err">Sensitivity "from" must be at most "to".</p>`; return; }
+  out.innerHTML = `<p class="sub">Loading customers…</p>`;
+  let c;
+  try { c = await loadJSON("customers.json"); } catch (err) { out.innerHTML = `<p class="err">Customers not available (${esc(err.message)}).</p>`; return; }
+  const elig = c.rows.filter((r) => picked.has(c.personas[r[1]]) && r[2] >= lo && r[2] <= hi && r[5] < recent);
+  const A = [], B = [];
+  for (const r of elig) (fnv(`${name}:${r[0]}`) < shareB ? B : A).push(r);
+  const metrics = [["Orders / 90d", 3, (v) => v.toFixed(2)], ["Avg basket", 4, (v) => rp(v)], ["Price sensitivity", 2, (v) => v.toFixed(3)], ["Days since last order", 5, (v) => v.toFixed(1)]];
+  const stats = (rows, i) => { const n = rows.length || 1, m = rows.reduce((a, r) => a + r[i], 0) / n; return [m, rows.reduce((a, r) => a + (r[i] - m) ** 2, 0) / n]; };
+  const bal = metrics.map(([label, i, f]) => { const [ma, va] = stats(A, i), [mb, vb] = stats(B, i); const smd = (mb - ma) / (Math.sqrt((va + vb) / 2) || 1); return { label, a: f(ma), b: f(mb), smd }; });
+  const ok = A.length >= 100 && B.length >= 100 && bal.every((x) => Math.abs(x.smd) < 0.1);
+  abResult = { name, A, B };
+  out.innerHTML = `
+    <p><b>${int(elig.length)}</b> eligible customers → <b>A ${int(A.length)}</b> · <b>B ${int(B.length)}</b>.
+      <span class="balanced ${ok ? "down" : "up"}">${ok ? "Groups are balanced." : A.length < 100 || B.length < 100 ? "Too few customers for a reliable test." : "Groups are not balanced; try another name or a wider audience."}</span></p>
+    ${table([{ t: "Metric" }, { t: "Group A", n: 1 }, { t: "Group B", n: 1 }, { t: "Std. difference", n: 1 }],
+      bal.map((x) => ({ cells: [x.label, x.a, x.b, { html: `<span class="${Math.abs(x.smd) < 0.1 ? "down" : "up"}">${x.smd.toFixed(3)}</span>` }] })))}
+    <p class="note">Balanced = every standardized difference under 0.1 and at least 100 customers per group.</p>
+    <button class="ghost" id="abCsv" type="button">Export group list (CSV)</button>`;
+  $("abCsv").onclick = () => download(`${name}-groups.csv`, ["customer_id", "test", "group"],
+    [...abResult.A.map((r) => [r[0], name, "A"]), ...abResult.B.map((r) => [r[0], name, "B"])]);
+}
+
 /* ---------- tabs & init ---------- */
-const TABS = ["overview", "prices", "competitors", "margin", "desk"];
+const TABS = ["overview", "alerts", "prices", "competitors", "margin", "results", "customers", "desk"];
 const rendered = new Set();
 function show(tab) {
   document.querySelectorAll("#tabs button").forEach((b) => (b.dataset.tab === tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("on", t.id === tab));
   if (!rendered.has(tab)) {
-    ({ overview: renderOverview, prices: renderPrices, competitors: renderCompetitors, margin: renderMargin, desk: renderDesk })[tab]();
+    ({ overview: renderOverview, alerts: renderAlerts, prices: renderPrices, competitors: renderCompetitors,
+      margin: () => { renderMargin(); renderMarginPivot(); }, results: renderResults, customers: renderCustomers, desk: renderDesk })[tab]();
     rendered.add(tab);
   }
   history.replaceState(null, "", "#" + tab);
@@ -382,7 +625,7 @@ async function init() {
   s.skus.forEach((r) => S.byId.set(r.sku_id, r));
   loadDecisions();
   const gen = new Date(s.generated_at);
-  $("meta").textContent = `Snapshot ${fmtDate(s.as_of)} · generated ${gen.toLocaleTimeString("en-GB", { timeStyle: "short" })} · synthetic data`;
+  $("meta").textContent = `Snapshot ${fmtDate(s.as_of)} · sales through ${fmtDate(s.summary.sales_through)} · competitor prices ≤ ${s.config.competitor.max_age_days} days old · generated ${gen.toLocaleTimeString("en-GB", { timeStyle: "short" })} · synthetic data`;
   const cats = Object.keys(s.summary.categories).sort();
   $("fCat").innerHTML += cats.map((c) => `<option>${esc(c)}</option>`).join("");
   $("fReason").innerHTML += REASONS.map(([k, l]) => `<option value="${k}">${l}</option>`).join("");
@@ -390,6 +633,28 @@ async function init() {
 
   ["fSearch", "fCat", "fReason", "fDir"].forEach((id) => $(id).addEventListener("input", () => { S.page = 0; renderPrices(); }));
   $("fClear").onclick = clearFilters;
+  $("pricesCsv").onclick = () => download(`mercury-prices-${s.as_of}.csv`,
+    ["sku_id", "name", "category", "subcategory", "cost", "current", "proposed", "change_pct", "ref_competitor", "ref_price", "index", "margin", "qty_30d", "gp_impact", "reason"],
+    S.rows.map((r) => [r.sku_id, r.name, r.category, r.subcategory, r.cost, r.current, r.proposed, r.change_pct, r.ref_competitor, r.ref_price, r.index, r.margin, r.qty_30d, r.gp_impact, r.reason]));
+  const types = [...new Set(s.summary.alerts.map((a) => a.type))].sort();
+  $("aType").innerHTML += types.map((t) => `<option>${esc(t)}</option>`).join("");
+  ["aType", "aSev"].forEach((id) => $(id).addEventListener("input", renderAlerts));
+  $("alertsCsv").onclick = () => download(`mercury-alerts-${s.as_of}.csv`, ["severity", "type", "sku_id", "name", "detail"],
+    alertRows().map((a) => [a.severity, a.type, a.sku_id, S.byId.get(a.sku_id)?.name, a.detail]));
+  $("alertCount").textContent = int(s.summary.alerts.filter((a) => a.severity === "high").length);
+  ["pvMetric", "pvSecond", "pvCompare"].forEach((id) => $(id).addEventListener("input", renderMarginPivot));
+  $("pvCollapse").onclick = () => { PV.open.clear(); renderMarginPivot(); };
+  $("pivot").addEventListener("click", (e) => { const b = e.target.closest(".tw"); if (!b) return; const k = b.dataset.key; PV.open.has(k) ? PV.open.delete(k) : PV.open.add(k); renderMarginPivot(); });
+  $("eVerdict").innerHTML += VERDICTS.map((v) => `<option>${esc(v)}</option>`).join("");
+  ["eType", "eVerdict"].forEach((id) => $(id).addEventListener("input", renderEpisodeTable));
+  $("episodesCsv").onclick = () => download(`mercury-price-tests-${s.as_of}.csv`,
+    ["sku_id", "type", "start", "days", "old_price", "new_price", "price_change", "units_before", "units_during", "uplift", "gp_day_before", "gp_day_during", "gp_change_day", "verdict"],
+    episodeRows().map((e) => [e.sku_id, e.type, e.start, e.days, e.old_price, e.new_price, e.price_change, e.units_before, e.units_during, e.uplift, e.gp_day_before, e.gp_day_during, e.gp_change_day, e.verdict]));
+  $("abForm").addEventListener("submit", buildGroups);
+  $("queueCsv").onclick = () => download(`mercury-review-queue-${s.as_of}.csv`, ["sku_id", "name", "current", "proposed", "change_pct", "gp_impact", "reason"],
+    queue().map((r) => [r.sku_id, r.name, r.current, r.proposed, r.change_pct, r.gp_impact, r.reason]));
+  $("logCsv").onclick = () => download("mercury-decisions.csv", ["created_at", "sku_id", "name", "action", "old_price", "new_price", "actor", "note", "snapshot_date"],
+    S.decisions.map((d) => [d.created_at, d.sku_id, d.name, d.action, d.old_price, d.new_price, d.actor, d.note, d.snapshot_date]));
   $("prev").onclick = () => { S.page = Math.max(0, S.page - 1); renderPrices(); };
   $("next").onclick = () => { S.page += 1; renderPrices(); };
   $("actor").addEventListener("change", () => { store("mercury_actor", $("actor").value.trim().slice(0, 40)); renderDesk(); });

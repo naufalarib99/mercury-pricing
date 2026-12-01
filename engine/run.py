@@ -19,6 +19,10 @@ from engine import core
 from engine.checks import DataCheckError, load_raw, parse_date, to_int, validate
 
 
+def margin_of(rev, cogs):
+    return round((rev - cogs) / rev, 4) if rev else None
+
+
 def price_all(raw, cfg, today):
     skus, costs, issues = validate(raw, cfg)
     comp_cfg, clr = cfg["competitor"], cfg["clearance"]
@@ -43,11 +47,25 @@ def price_all(raw, cfg, today):
             campaign.setdefault(r["sku_id"], to_int(r["campaign_price"]))
     override = {r["sku_id"]: to_int(r["price"]) for r in raw["override"] if to_int(r["price"])}
     doi = {r["sku_id"]: to_int(r["doi"]) or 0 for r in raw["stock"]}
+    on_hand = {r["sku_id"]: to_int(r["qty"]) or 0 for r in raw["stock"]}
     since = (today - timedelta(days=cfg["desk"]["sales_window_days"])).isoformat()
+    d7 = (today - timedelta(days=7)).isoformat()
+    d35 = (today - timedelta(days=35)).isoformat()
     qty = defaultdict(int)
+    recent = defaultdict(lambda: [0, 0, 0, 0])  # revenue/cogs last 7 days, revenue/cogs days 8-35
+    below = defaultdict(lambda: [0, None])     # days sold below cost in last 7 days, lowest unit price
     for r in raw["sales"]:
+        sku_id, q, rev, cogs = r["sku_id"], to_int(r["qty"]) or 0, to_int(r["revenue"]) or 0, to_int(r["cogs"]) or 0
         if r["date"] >= since:
-            qty[r["sku_id"]] += to_int(r["qty"]) or 0
+            qty[sku_id] += q
+        if r["date"] >= d7:
+            recent[sku_id][0] += rev; recent[sku_id][1] += cogs
+            if sku_id in costs and q and rev / q < costs[sku_id]:
+                b = below[sku_id]
+                b[0] += 1
+                b[1] = min(b[1] or rev // q, rev // q)
+        elif r["date"] >= d35:
+            recent[sku_id][2] += rev; recent[sku_id][3] += cogs
 
     records = []
     for sku_id, sku in skus.items():
@@ -74,7 +92,7 @@ def price_all(raw, cfg, today):
 
         current = sku["current_price"]
         records.append({
-            "sku_id": sku_id, "name": sku["name"], "category": sku["category"],
+            "sku_id": sku_id, "name": sku["name"], "category": sku["category"], "subcategory": sku["subcategory"],
             "cost": cost, "current": current, "proposed": proposed,
             "change_pct": round((proposed - current) / current, 4) if current else None,
             "ref_competitor": ref["competitor"] if ref else None,
@@ -82,7 +100,11 @@ def price_all(raw, cfg, today):
             "index": round(proposed / ref["price"], 4) if ref else None,
             "margin": round((proposed - cost) / proposed, 4) if proposed else None,
             "reason": reason, "doi": doi.get(sku_id, 0),
-            "qty_30d": qty[sku_id], "gp_impact": (proposed - current) * qty[sku_id],
+            "qty_30d": qty[sku_id], "gp_impact": (proposed - current) * qty[sku_id], "on_hand": on_hand.get(sku_id, 0),
+            "margin_7d": margin_of(recent[sku_id][0], recent[sku_id][1]),
+            "margin_prev": margin_of(recent[sku_id][2], recent[sku_id][3]),
+            "revenue_7d": recent[sku_id][0],
+            "below_cost_days": below[sku_id][0], "lowest_unit_price": below[sku_id][1],
             "comps": fresh_by_comp.get(sku_id, {}),
             "trace": {
                 "competitors_seen": len(comps.get(sku_id, [])) + below_cost[sku_id],
@@ -127,6 +149,121 @@ def head_to_head(records):
             {cat: {c: avg(v) for c, v in sorted(row.items())} for cat, row in sorted(matrix.items())})
 
 
+def alerts(records):
+    """What to check today. Each alert names the SKU, the rule and the number behind it."""
+    by_qty = sorted(r["qty_30d"] for r in records)
+    key_cut = by_qty[int(len(by_qty) * 0.8)] if by_qty else 0  # top 20% by units = key items
+    out = []
+    for r in records:
+        key = r["qty_30d"] >= key_cut and r["qty_30d"] > 0
+        if r["below_cost_days"]:
+            out.append({"sku_id": r["sku_id"], "type": "Sold below cost", "severity": "high",
+                        "detail": f"{r['below_cost_days']} of the last 7 days; lowest unit price Rp{r['lowest_unit_price']:,} vs cost Rp{r['cost']:,}",
+                        "value": r["lowest_unit_price"] - r["cost"]})
+        if (r["margin_7d"] is not None and r["margin_prev"] is not None and r["revenue_7d"] >= 1_000_000
+                and r["margin_prev"] - r["margin_7d"] >= 0.05):
+            out.append({"sku_id": r["sku_id"], "type": "Margin fell", "severity": "medium",
+                        "detail": f"{r['margin_prev']:.1%} -> {r['margin_7d']:.1%} (last 7 days vs the 4 weeks before)",
+                        "value": r["margin_7d"] - r["margin_prev"]})
+        if key and (r["on_hand"] == 0 or r["doi"] <= 2):
+            out.append({"sku_id": r["sku_id"], "type": "Key item running out", "severity": "high" if r["on_hand"] == 0 else "medium",
+                        "detail": f"{r['on_hand']} units on hand, {r['doi']} day{'' if r['doi'] == 1 else 's'} of cover; top-20% seller",
+                        "value": r["doi"]})
+        if key and r["ref_price"] is None and r["reason"] not in ("OVERRIDE", "CAMPAIGN"):
+            out.append({"sku_id": r["sku_id"], "type": "Key item without competitor price", "severity": "medium",
+                        "detail": "no fresh competitor price; current price kept", "value": 0})
+    rank = {"high": 0, "medium": 1}
+    return sorted(out, key=lambda a: (rank[a["severity"]], a["type"], a["value"]))
+
+
+def episodes(raw, costs, today):
+    """Did past promos and price changes pay off? Each episode vs the same SKU's own 14-day baseline."""
+    daily = defaultdict(dict)
+    for r in raw["sales"]:
+        daily[r["sku_id"]][r["date"]] = (to_int(r["qty"]) or 0, to_int(r["revenue"]) or 0, to_int(r["cogs"]) or 0)
+    out = []
+    for e in raw["price_episodes"]:
+        sku_id = e["sku_id"]
+        if sku_id not in costs:
+            continue
+        start, end = parse_date(e["start"]), min(parse_date(e["end"]), today - timedelta(days=1))
+        base_days = [(start - timedelta(days=i)).isoformat() for i in range(1, 15)]
+        run_days = [(start + timedelta(days=i)).isoformat() for i in range((end - start).days + 1)][:14]
+        if len(run_days) < 5:
+            continue
+        def per_day(days):
+            q = sum(daily[sku_id].get(d, (0, 0, 0))[0] for d in days)
+            gp = sum(daily[sku_id].get(d, (0, 0, 0))[1] - daily[sku_id].get(d, (0, 0, 0))[2] for d in days)
+            return q / len(days), gp / len(days)
+        bq, bgp = per_day(base_days)
+        rq, rgp = per_day(run_days)
+        if bq < 1:  # too few sales in the baseline to measure a change
+            continue
+        old, new = to_int(e["old_price"]), to_int(e["new_price"])
+        uplift, gp_change = rq / bq - 1, rgp - bgp
+        if gp_change > 0 and uplift > 0.05:
+            verdict = "Volume and GP up"
+        elif gp_change > 0:
+            verdict = "GP up, little volume change"
+        elif uplift > 0.05:
+            verdict = "Volume up, GP down"
+        else:
+            verdict = "No lift, GP down"
+        out.append({"sku_id": sku_id, "type": e["type"], "start": e["start"], "days": len(run_days),
+                    "old_price": old, "new_price": new, "price_change": round(new / old - 1, 4),
+                    "units_before": round(bq, 2), "units_during": round(rq, 2), "uplift": round(uplift, 4),
+                    "gp_day_before": round(bgp), "gp_day_during": round(rgp), "gp_change_day": round(gp_change),
+                    "verdict": verdict})
+    return sorted(out, key=lambda x: x["gp_change_day"])
+
+
+def weekly(raw, records, today):
+    """Revenue, cost and units per SKU per Monday-start week, for the margin pivot."""
+    known = {r["sku_id"] for r in records}
+    days = sorted({r["date"] for r in raw["sales"]})
+    if not days:
+        return {"weeks": [], "skus": {}}
+    first = parse_date(days[0])
+    first_monday = first - timedelta(days=first.weekday())
+    last = parse_date(days[-1])
+    n = (last - first_monday).days // 7 + 1
+    weeks = []
+    for i in range(n):
+        ws = first_monday + timedelta(days=7 * i)
+        we = ws + timedelta(days=6)
+        covered = (min(we, last) - max(ws, first)).days + 1
+        weeks.append({"start": ws.isoformat(), "end": we.isoformat(), "days": covered})
+    data = defaultdict(lambda: [0] * (3 * n))
+    for r in raw["sales"]:
+        if r["sku_id"] not in known:
+            continue
+        w = (parse_date(r["date"]) - first_monday).days // 7
+        row = data[r["sku_id"]]
+        row[3 * w] += to_int(r["revenue"]) or 0
+        row[3 * w + 1] += to_int(r["cogs"]) or 0
+        row[3 * w + 2] += to_int(r["qty"]) or 0
+    return {"weeks": weeks, "fields": ["revenue", "cogs", "units"], "skus": dict(data)}
+
+
+def customer_views(raw, sales_revenue):
+    """Persona summary for the snapshot, plus a compact customer list (IDs only) for the A/B builder."""
+    personas = sorted({r["persona"] for r in raw["customers"]})
+    pidx = {p: i for i, p in enumerate(personas)}
+    rows, agg = [], defaultdict(lambda: {"customers": 0, "gmv": 0, "orders": 0, "sens": 0.0})
+    for r in raw["customers"]:
+        sens, orders, aov, gmv, last = float(r["price_sensitivity"]), to_int(r["orders_90d"]) or 0, to_int(r["avg_basket"]) or 0, to_int(r["gmv_90d"]) or 0, to_int(r["days_since_last_order"]) or 0
+        rows.append([r["customer_id"], pidx[r["persona"]], sens, orders, aov, last])
+        a = agg[r["persona"]]
+        a["customers"] += 1; a["gmv"] += gmv; a["orders"] += orders; a["sens"] += sens
+    total_gmv = sum(a["gmv"] for a in agg.values())
+    summary = {p: {"customers": a["customers"], "gmv": a["gmv"], "gmv_share": round(a["gmv"] / total_gmv, 4) if total_gmv else 0,
+                   "orders_per_customer": round(a["orders"] / a["customers"], 2), "avg_basket": round(a["gmv"] / a["orders"]) if a["orders"] else 0,
+                   "price_sensitivity": round(a["sens"] / a["customers"], 3)} for p, a in sorted(agg.items())}
+    recon = {"customer_gmv": total_gmv, "sales_revenue": sales_revenue,
+             "difference": total_gmv - sales_revenue}
+    return summary, recon, {"personas": personas, "fields": ["id", "persona", "sensitivity", "orders", "avg_basket", "days_since_last"], "rows": rows}
+
+
 def data_health(issues, cfg, n_skus):
     c = cfg["checks"]
     rows = [
@@ -141,6 +278,9 @@ def data_health(issues, cfg, n_skus):
         ("Competitor prices below min vs cost", issues["competitor_rows_below_cost"], "dropped"),
         ("SKUs with no fresh competitor price", issues["skus_without_fresh_competitor"], "current price kept"),
     ]]
+    if "customer_gmv_difference" in issues:
+        out.append({"check": "Customer GMV vs sales revenue", "value": issues["customer_gmv_difference"],
+                    "limit": "difference in Rp, should be 0", "ok": issues["customer_gmv_difference"] == 0, "blocking": False})
     return out
 
 
@@ -208,19 +348,31 @@ def run(raw_dir, out_path, config_path, today):
     try:
         raw = load_raw(raw_dir)
         records, issues = price_all(raw, cfg, today)
+        costs = {r["sku_id"]: r["cost"] for r in records}
+        sales_revenue = sum(to_int(r["revenue"]) or 0 for r in raw["sales"])
+        personas, recon, customer_list = customer_views(raw, sales_revenue)
+        issues["customer_gmv_difference"] = recon["difference"]
+        eps = episodes(raw, costs, today)
+        weeks = weekly(raw, records, today)
     except DataCheckError as e:
         write_atomic(report_path, {"date": today.isoformat(), "problems": e.problems})
         print("DATA CHECK FAILED, nothing written:\n- " + "\n- ".join(e.problems), file=sys.stderr)
         return 1
+    summary = summarize(records, raw["sales"], set(costs), cfg, issues)
+    summary.update({"alerts": alerts(records), "episodes": eps, "personas": personas, "customer_reconciliation": recon,
+                    "sales_through": max((r["date"] for r in raw["sales"]), default=None)})
     snapshot = {
         "as_of": today.isoformat(),
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "config": cfg,
         "data_quality": issues,
-        "summary": summarize(records, raw["sales"], {r["sku_id"] for r in records}, cfg, issues),
+        "summary": summary,
         "skus": records,
     }
-    write_atomic(out_path, snapshot)
+    out_dir = Path(out_path).parent
+    write_atomic(out_dir / "sales_weekly.json", weeks)
+    write_atomic(out_dir / "customers.json", customer_list)
+    write_atomic(out_path, snapshot)  # written last: the dashboard only reads a complete set
     if report_path.exists():
         report_path.unlink()
     print(f"Priced {len(records)} SKUs for {today} -> {out_path}")

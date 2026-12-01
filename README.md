@@ -16,11 +16,14 @@ Inspired by real pricing work in e-grocery. The rules, numbers and code here are
    - never goes below the category's minimum margin,
    - rounds up to a psychological price (…900 / …90),
    - assigns one reason code: `OVERRIDE → CAMPAIGN → NO_COMP_DATA → MARGIN_FLOOR → CLEARANCE → INDEX_MATCH`.
-4. **Publishes a static snapshot** to a pricing desk with 5 views:
+4. **Publishes a static snapshot** to a pricing desk with 8 views:
    - **Overview**: a one-paragraph brief of the day, gross-profit impact by category at constant volume, size of the changes, why each price was set, and the data checks that ran.
+   - **Alerts**: what to check today (sold below cost, margin fell, key items running out, key items with no competitor price).
    - **Proposed prices**: all SKUs, searchable, filterable and sortable.
    - **Competitors**: head to head against each competitor and a category × competitor price-index heatmap.
-   - **Margin**: 90 days of revenue and gross margin, plus small multiples per category.
+   - **Margin**: 90 days of revenue and gross margin; a drill-down pivot (category → product type → SKU × week) with a second metric and week-over-week comparison; small multiples per category.
+   - **Price tests**: every past promo and price change measured against the same SKU's own baseline: volume uplift, gross profit per day, verdict.
+   - **Customers**: personas by price sensitivity and basket size (GMV reconciles to sales revenue to the rupiah), and an A/B test builder with deterministic assignment, a balance check and CSV export.
    - **Review desk**: changes of 15% or more queue for approve / reject / hold, with a decision log (kept in the visitor's browser in this public demo).
 5. **Explains every price** in a side panel: a price ladder (cost, margin floor, every competitor, current, proposed) and the calculation step by step.
 
@@ -40,12 +43,13 @@ flowchart LR
 - **Config, not code.** Targets, margin floors, outlier and clearance settings live in `config.yaml`.
 - **Static snapshot, no server.** The engine does the work once a day; the dashboard only reads one JSON file. Cheap, fast and easy to audit.
 - **Tests gate the deploy.** If any test fails, nothing new is published.
+- **Trust patterns.** Rules and definitions under every view, freshness in the header, card codes (OV-1, MG-2…) so people can point at a number, CSV export on every list.
 
 ## Run locally
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q                 # 35 tests
+python -m pytest -q                 # 36 tests
 python generate_data.py             # writes data/raw/
 python -m engine.run                # writes site/data/snapshot.json
 python -m http.server -d site       # dashboard at http://localhost:8000

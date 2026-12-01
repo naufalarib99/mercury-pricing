@@ -26,7 +26,8 @@ def to_int(value):
 
 def load_raw(raw_dir):
     raw = Path(raw_dir)
-    need = ["sku_master", "cost", "competitor_price", "campaign", "stock", "override", "sales"]
+    need = ["sku_master", "cost", "competitor_price", "campaign", "stock", "override", "sales",
+            "price_episodes", "customers"]
     missing = [n for n in need if not (raw / f"{n}.csv").exists()]
     if missing:
         raise DataCheckError([f"missing file: {n}.csv" for n in missing])
@@ -47,7 +48,7 @@ def validate(raw, cfg):
         if r["sku_id"] in skus:
             dupes += 1
             continue
-        skus[r["sku_id"]] = {"name": r["name"], "category": r["category"],
+        skus[r["sku_id"]] = {"name": r["name"], "category": r["category"], "subcategory": r.get("subcategory") or "",
                              "current_price": to_int(r["current_price"])}
     if rows and dupes / len(rows) > c["max_duplicate_ratio"]:
         problems.append(f"duplicate sku rows {dupes}/{len(rows)} above limit {c['max_duplicate_ratio']:.0%}")

@@ -1,8 +1,9 @@
 """Generate synthetic grocery pricing data. Nothing here comes from a real company.
 
-Master data (SKUs, costs, sales velocity) uses a fixed seed. Daily data
-(competitor prices, campaigns, stock, overrides) uses a seed derived from
---date, so each day looks a little different but any day can be reproduced.
+Master data (SKUs, costs, sales velocity, elasticity) uses a fixed seed. Daily data
+(competitor prices, campaigns, stock, overrides, past price episodes, sales,
+customers) uses a seed derived from --date, so each day looks a little different
+but any day can be reproduced exactly.
 
 Usage: python generate_data.py [--date YYYY-MM-DD] [--out data/raw]
 """
@@ -40,6 +41,19 @@ CATEGORIES = {  # cost low, cost high, velocity (units/day), products, sizes
 }
 
 
+ELASTICITY = {"Staples": -2.2, "Snacks": -1.8, "Beverages": -1.6, "Fresh Produce": -1.5, "Dairy": -1.4,
+              "Household": -1.3, "Condiments": -1.1, "Breakfast": -1.2, "Frozen": -1.3, "Meat & Seafood": -1.4,
+              "Bakery": -1.0, "Personal Care": -1.2, "Baby": -0.7, "Pet Care": -0.9}
+PERSONAS = [  # name, share, price sensitivity (0-1), orders per 90 days, basket size (Rp)
+    ("Family stock-up", 0.22, 0.35, 6.0, 420000),
+    ("Promo hunter", 0.18, 0.85, 7.0, 180000),
+    ("Convenience top-up", 0.30, 0.25, 9.0, 90000),
+    ("Fresh & premium", 0.10, 0.15, 5.0, 350000),
+    ("Occasional", 0.20, 0.50, 1.5, 150000),
+]
+N_CUSTOMERS = 15000
+
+
 def r100(x):
     return int(round(x / 100.0)) * 100
 
@@ -52,25 +66,27 @@ def write(path, header, rows):
 
 
 def master(rng):
-    skus, costs, velocity = [], [], {}
+    skus, costs, velocity, elasticity = [], [], {}, {}
     cats = list(CATEGORIES)
     for i in range(1, N_SKUS + 1):
         cat = cats[i % len(cats)]
         lo, hi, vel, products, sizes = CATEGORIES[cat]
         cost = r100(math.exp(rng.uniform(math.log(lo), math.log(hi))))  # more cheap items than expensive ones
         sku_id = f"SKU{i:05d}"
-        name = f"{rng.choice(BRANDS)} {rng.choice(products)} {rng.choice(sizes)}"
+        product = rng.choice(products)
+        name = f"{rng.choice(BRANDS)} {product} {rng.choice(sizes)}"
         price = r100(cost * rng.uniform(1.13, 1.40))
-        skus.append([sku_id, name, cat, price])
+        skus.append([sku_id, name, cat, product, price])
         costs.append([sku_id, cost])
-        velocity[sku_id] = vel * rng.lognormvariate(0, 0.9)  # a few best sellers, a long tail
-    return skus, costs, velocity
+        velocity[sku_id] = 0.3 * vel * rng.lognormvariate(0, 0.9)  # a few best sellers, a long tail
+        elasticity[sku_id] = ELASTICITY[cat] * rng.uniform(0.6, 1.4)
+    return skus, costs, velocity, elasticity
 
 
 def daily(rng, skus, costs, today):
     cost_of = {c[0]: c[1] for c in costs}
     comp, camp, stock, override = [], [], [], []
-    for sku_id, _, _, price in skus:
+    for sku_id, _, _, _, price in skus:
         cost = cost_of[sku_id]
         if rng.random() > 0.03:  # ~3% of SKUs have no competitor data at all
             for name in rng.sample(COMPETITORS, rng.randint(2, 5)):
@@ -87,28 +103,81 @@ def daily(rng, skus, costs, today):
             start = today - timedelta(days=rng.randint(0, 6))
             end = start + timedelta(days=rng.randint(2, 10))
             camp.append([sku_id, r100(price * 0.9), start.isoformat(), end.isoformat()])
-        doi = rng.randint(61, 120) if rng.random() < 0.08 else rng.randint(3, 40)
-        stock.append([sku_id, rng.randint(0, 400), doi])
+        roll = rng.random()
+        if roll < 0.015:  # running out
+            stock.append([sku_id, rng.randint(0, 5), rng.randint(0, 2)])
+        else:
+            doi = rng.randint(61, 120) if roll < 0.095 else rng.randint(3, 40)
+            stock.append([sku_id, rng.randint(20, 400), doi])
         if rng.random() < 0.005:
             override.append([sku_id, r100(price * rng.uniform(0.9, 1.05)), "Manual adjustment (demo)"])
     return comp, camp, stock, override
 
 
-def sales(rng, skus, costs, velocity, today):
-    """Daily sales with weekend and payday lifts. Rows only for days with sales."""
+def episodes(rng, skus, today):
+    """Past price changes inside the sales window: short promos and permanent moves."""
+    out = []
+    for sku_id, _, _, _, price in rng.sample(skus, 700):
+        start = today - timedelta(days=rng.randint(12, SALES_DAYS - 16))
+        if rng.random() < 0.6:
+            new = r100(price * rng.uniform(0.72, 0.92))
+            end = start + timedelta(days=rng.randint(7, 14))
+            out.append([sku_id, "promo", start.isoformat(), end.isoformat(), price, new])
+        else:
+            new = r100(price * rng.choice([rng.uniform(0.85, 0.96), rng.uniform(1.04, 1.15)]))
+            out.append([sku_id, "price change", start.isoformat(), (today - timedelta(days=1)).isoformat(), price, new])
+    return out
+
+
+def sales(rng, skus, costs, velocity, elasticity, eps, today):
+    """Daily sales with weekend and payday lifts, price response during episodes,
+    and a few SKUs mispriced below cost in the last days. Rows only for days with sales."""
     cost_of = {c[0]: c[1] for c in costs}
+    ep = {e[0]: (date.fromisoformat(e[2]), date.fromisoformat(e[3]), e[1], e[5]) for e in eps}
+    mispriced = {s[0] for s in rng.sample(skus, 25)}
     rows = []
     for d in range(SALES_DAYS, 0, -1):
         day = today - timedelta(days=d)
         lift = (1.25 if day.weekday() >= 5 else 1.0) * (1.15 if day.day >= 25 or day.day <= 2 else 1.0)
         progress = (SALES_DAYS - d) / SALES_DAYS
-        for sku_id, _, cat, price in skus:
+        for sku_id, _, cat, _, price in skus:
+            p = price
             mean = velocity[sku_id] * lift
+            e = ep.get(sku_id)
+            if e and e[0] <= day <= e[1]:
+                p = e[3]
+                mean *= (p / price) ** elasticity[sku_id] * (1.15 if e[2] == "promo" else 1.0)
             qty = int(rng.expovariate(1 / mean)) if rng.random() < min(0.95, mean) else 0
-            if qty:
-                sell = r100(price * rng.uniform(0.92, 1.02) * (1 + DRIFT.get(cat, 0) * progress))
-                rows.append([day.isoformat(), sku_id, qty, qty * sell, qty * cost_of[sku_id]])
+            if not qty:
+                continue
+            if sku_id in mispriced and d <= 4:
+                sell = r100(cost_of[sku_id] * rng.uniform(0.85, 0.97))
+            else:
+                sell = r100(p * rng.uniform(0.95, 1.01) * (1 + DRIFT.get(cat, 0) * progress))
+            rows.append([day.isoformat(), sku_id, qty, qty * sell, qty * cost_of[sku_id]])
     return rows
+
+
+def customers(rng, total_revenue):
+    """Synthetic customers (IDs only, no personal data). Spend is scaled so the
+    customers' 90-day GMV adds up to the sales revenue in sales.csv."""
+    rows = []
+    for i in range(1, N_CUSTOMERS + 1):
+        name, _, sens, orders, aov = rng.choices(PERSONAS, weights=[p[1] for p in PERSONAS])[0]
+        n = max(1, int(rng.expovariate(1 / orders)) + 1)
+        rows.append([f"C{i:06d}", name, round(min(1, max(0, rng.gauss(sens, 0.12))), 3), n,
+                     aov * rng.lognormvariate(0, 0.35), rng.randint(0, min(89, int(90 / n) + 10))])
+    scale = total_revenue / sum(r[3] * r[4] for r in rows)
+    out, running = [], 0
+    for i, r in enumerate(rows):
+        aov = int(r[4] * scale)
+        gmv = r[3] * aov
+        if i == len(rows) - 1:
+            gmv = total_revenue - running  # put the rounding remainder on the last row
+            aov = gmv // r[3]
+        running += gmv
+        out.append([r[0], r[1], r[2], r[3], aov, gmv, r[5]])
+    return out
 
 
 def corrupt(rng, skus, costs):
@@ -128,20 +197,25 @@ def main():
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
 
-    skus, costs, velocity = master(random.Random(42))
+    skus, costs, velocity, elasticity = master(random.Random(42))
     comp, camp, stock, override = daily(random.Random(42 + today.toordinal()), skus, costs, today)
-    sale_rows = sales(random.Random(1000 + today.toordinal()), skus, costs, velocity, today)
+    eps = episodes(random.Random(500 + today.toordinal()), skus, today)
+    sale_rows = sales(random.Random(1000 + today.toordinal()), skus, costs, velocity, elasticity, eps, today)
+    custs = customers(random.Random(2000 + today.toordinal()), sum(r[3] for r in sale_rows))
     corrupt(random.Random(7), skus, costs)
 
-    write(out / "sku_master.csv", ["sku_id", "name", "category", "current_price"], skus)
+    write(out / "sku_master.csv", ["sku_id", "name", "category", "subcategory", "current_price"], skus)
     write(out / "cost.csv", ["sku_id", "cost"], costs)
     write(out / "competitor_price.csv", ["sku_id", "competitor", "regular", "promo", "scraped_at"], comp)
     write(out / "campaign.csv", ["sku_id", "campaign_price", "start", "end"], camp)
     write(out / "stock.csv", ["sku_id", "qty", "doi"], stock)
     write(out / "override.csv", ["sku_id", "price", "reason"], override)
     write(out / "sales.csv", ["date", "sku_id", "qty", "revenue", "cogs"], sale_rows)
+    write(out / "price_episodes.csv", ["sku_id", "type", "start", "end", "old_price", "new_price"], eps)
+    write(out / "customers.csv", ["customer_id", "persona", "price_sensitivity", "orders_90d", "avg_basket",
+                                  "gmv_90d", "days_since_last_order"], custs)
     print(f"Wrote synthetic data for {today} to {out}/ ({len(skus)} sku rows, {len(comp)} competitor rows, "
-          f"{len(sale_rows)} sales rows)")
+          f"{len(sale_rows)} sales rows, {len(eps)} price episodes, {len(custs)} customers)")
 
 
 if __name__ == "__main__":

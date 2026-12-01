@@ -79,3 +79,25 @@ def test_end_to_end_snapshot(raw, tmp_path):
             assert r["proposed"] >= floor - 1e-6, r["sku_id"]
             assert str(r["proposed"]).endswith("900" if r["proposed"] > 9990 else "90")
     assert sum(snap["summary"]["reasons"].values()) == len(snap["skus"])
+
+
+def test_end_to_end_side_outputs(raw, tmp_path):
+    out = tmp_path / "snapshot.json"
+    assert run(raw, out, ROOT / "config.yaml", TODAY) == 0
+    snap = json.loads(out.read_text())
+    m = snap["summary"]
+    # customers reconcile exactly to sales revenue
+    assert m["customer_reconciliation"]["difference"] == 0
+    # every alert points at a priced SKU and has a known type
+    ids = {r["sku_id"] for r in snap["skus"]}
+    kinds = {"Sold below cost", "Margin fell", "Key item running out", "Key item without competitor price"}
+    assert m["alerts"] and all(a["sku_id"] in ids and a["type"] in kinds for a in m["alerts"])
+    # below-cost alerts really are below cost
+    assert all(a["value"] < 0 for a in m["alerts"] if a["type"] == "Sold below cost")
+    # episode verdicts agree with their own numbers
+    for e in m["episodes"]:
+        assert (e["gp_change_day"] > 0) == e["verdict"].startswith(("Volume and GP up", "GP up"))
+    weekly = json.loads((tmp_path / "sales_weekly.json").read_text())
+    assert sum(w["days"] for w in weekly["weeks"]) == 90
+    customers = json.loads((tmp_path / "customers.json").read_text())
+    assert len(customers["rows"]) == len({r[0] for r in customers["rows"]})

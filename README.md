@@ -2,7 +2,10 @@
 
 A small, end-to-end pricing intelligence system for a grocery catalog: a rule-based pricing engine that fails safely, runs every morning on its own, and publishes a dashboard where every proposed price can be explained, reviewed and approved.
 
-**Live demo:** _add your GitHub Pages URL here_ · **All data is synthetic.**
+**Live demo:** https://naufalarib99.github.io/mercury-pricing/ · **All data is synthetic.**
+
+![Overview](docs/overview.png)
+![Margin](docs/margin.png)
 
 Inspired by real pricing work in e-grocery. The rules, numbers and code here are my own generic design, rebuilt from scratch; nothing comes from any employer.
 
